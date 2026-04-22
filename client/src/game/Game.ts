@@ -74,6 +74,11 @@ export class Game {
     position: { x: 0, y: 0 },
     velocity: { x: 0, y: 0 },
     facing: { x: 0, y: 1 },
+    // Day 4 Phase 2: base mass only. Day 5+ adds carried item mass outside
+    // the home zone and restores base-only inside.
+    mass: gameConfig.playerBaseMass,
+    // Grip/slide state machine starts gripped (flat arena at spawn).
+    isSliding: false,
   };
 
   constructor() {
@@ -88,17 +93,25 @@ export class Game {
     // us one via the room state (wired on Day 4).
     const playerColor = gameConfig.teamColors[0];
     this.playerMesh = createPlayerMesh(playerColor);
-    this.scene.add(this.playerMesh.group);
+    // Parent to arenaGroup (NOT scene) so the pawn rides the arena's tilt.
+    // The sim stores `position` in arena-plane coords, so the same numeric
+    // (x, 0, y) is the pawn's seat on the tilted surface once inherited
+    // through arenaGroup's rotation. Without this, the arena tilts but the
+    // pawn stays at world y=0 → clips through the uphill side.
+    this.arenaGroup.add(this.playerMesh.group);
 
     // Trail ribbon width matches the tire's tread width so the pawn's
-    // track looks like a real tire mark, not a hairline.
+    // track looks like a real tire mark, not a hairline. Also parented to
+    // arenaGroup — tire tracks belong on the arena surface, not the world
+    // floor.
     this.trail = new Trail(playerColor, this.playerMesh.tireTubeR);
-    this.scene.add(this.trail.mesh);
+    this.arenaGroup.add(this.trail.mesh);
 
-    // Visual debug gizmo (movement / forward / wings). Self-gates on
-    // debugFlags.enabled, so it's safe to always add to the scene.
+    // Visual debug gizmo (movement / forward / wings / downhill). Also rides
+    // the arena so the slope arrow stays flush with the surface and the
+    // wings don't clip through tilted ground.
     this.vectorsDebug = new PlayerVectorsDebug();
-    this.scene.add(this.vectorsDebug.group);
+    this.arenaGroup.add(this.vectorsDebug.group);
 
     // Arena tilt gizmo (tilt arrow, torque arrow, per-player contributions).
     // Added to the world scene (NOT arenaGroup) so the arrows stay in
@@ -143,10 +156,36 @@ export class Game {
       ? -this.orbitCamera.getYawRad()
       : 0;
 
+    // 2a) Sample server-authoritative arena state once at the top of the
+    //     frame. Used by (a) the movement sim (slopeVec), (b) the visual
+    //     tilt pipeline further down, and (c) the debug overlay. Reading
+    //     all fields through `?? 0` keeps us safe against the "schema
+    //     exists but fields are still default" window — see Colyseus
+    //     default-value non-sync memory.
+    let tiltAngleRad = 0;
+    let tiltDirX = 0;
+    let tiltDirY = 0;
+    let totalTorqueX = 0;
+    let totalTorqueY = 0;
+    if (this.room?.state?.arena) {
+      const a = this.room.state.arena;
+      tiltAngleRad = a.tiltAngleRad ?? 0;
+      tiltDirX = a.tiltDirX ?? 0;
+      tiltDirY = a.tiltDirY ?? 0;
+      totalTorqueX = a.totalTorqueX ?? 0;
+      totalTorqueY = a.totalTorqueY ?? 0;
+    }
+    // slopeVec = downhill unit direction × sin(tilt). Dimensionless magnitude
+    // in [0, sin(maxTiltAngleRad)]. Phase 2 multiplies this by mass × slopeGravity
+    // to get the downhill force on the player; Phase 1 just plumbs it through.
+    const slopeMag = Math.sin(tiltAngleRad);
+    const slopeVec = { x: tiltDirX * slopeMag, y: tiltDirY * slopeMag };
+    const torqueMag = Math.hypot(totalTorqueX, totalTorqueY);
+
     // 3) Step the simulation. Pure function — writes to playerState in place.
     updatePlayerMovement(
       this.playerState,
-      { move: input, cameraForwardAngleRad },
+      { move: input, cameraForwardAngleRad, slopeVec },
       dt,
       gameConfig,
     );
@@ -180,7 +219,12 @@ export class Game {
     this.orbitCamera.update(p, dt);
 
     // 5b) Debug vectors (gated on debugFlags internally).
-    this.vectorsDebug.update(p, this.playerState.facing, this.playerState.velocity);
+    this.vectorsDebug.update(
+      p,
+      this.playerState.facing,
+      this.playerState.velocity,
+      slopeVec,
+    );
 
     // Colyseus populates `room.state` asynchronously. Nested schema
     // objects exist immediately, but individual fields only become numbers
@@ -224,21 +268,9 @@ export class Game {
     //     gives -(dx²+dz²) = -1 which is exactly what we want. (The opposite
     //     sign was my earlier bug — it made the heavy side rise.)
     //     Smooth toward target each frame so tick granularity is hidden.
-    let tiltAngle = 0;
-    let tiltDx = 0;
-    let tiltDz = 0;
-    let torqueMag = 0;
-    if (stateReady) {
-      const a = this.room!.state.arena;
-      tiltAngle = a.tiltAngleRad ?? 0;
-      tiltDx = a.tiltDirX ?? 0;
-      tiltDz = a.tiltDirY ?? 0;
-      const tx = a.totalTorqueX ?? 0;
-      const tz = a.totalTorqueY ?? 0;
-      torqueMag = Math.hypot(tx, tz);
-    }
-    const targetTiltX = tiltDx * tiltAngle;
-    const targetTiltZ = tiltDz * tiltAngle;
+    //     Arena vars (tiltAngleRad, tiltDirX, tiltDirY) were sampled at top of frame.
+    const targetTiltX = tiltDirX * tiltAngleRad;
+    const targetTiltZ = tiltDirY * tiltAngleRad;
     // Frame-rate independent lerp: approach ~63% of the gap each 100ms.
     const tiltLerpAlpha = 1 - Math.exp(-dt / 0.1);
     this.visualTiltX += (targetTiltX - this.visualTiltX) * tiltLerpAlpha;
@@ -277,6 +309,17 @@ export class Game {
       mySid = this.room!.sessionId.slice(0, 4);
     }
 
+    // Force magnitudes the sim is actually acting on this frame. |F_input|
+    // is 0 when no WASD is held, otherwise playerInputForce — blunted by
+    // slideInputInfluence while sliding, which shows why uphill struggles
+    // feel so weak once you lose grip.
+    const inputActive = Math.hypot(input.x, input.y) > 1e-4;
+    const fInputMag = inputActive
+      ? gameConfig.playerInputForce *
+        (this.playerState.isSliding ? gameConfig.slideInputInfluence : 1)
+      : 0;
+    const fDownMag = this.playerState.mass * gameConfig.slopeGravity * slopeMag;
+
     updateDebugOverlay({
       input: `(${input.x.toFixed(2)}, ${input.y.toFixed(2)})`,
       pos: `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`,
@@ -286,9 +329,13 @@ export class Game {
       speed,
       'yaw (deg)': (this.orbitCamera.getYawRad() * 180) / Math.PI,
       move: debugFlags.cameraRelativeMovement ? 'camera-rel (M)' : 'world-rel (M)',
-      'tilt (deg)': ((tiltAngle * 180) / Math.PI).toFixed(1),
-      tiltDir: `(${tiltDx.toFixed(2)}, ${tiltDz.toFixed(2)})`,
+      'tilt (deg)': ((tiltAngleRad * 180) / Math.PI).toFixed(1),
+      tiltDir: `(${tiltDirX.toFixed(2)}, ${tiltDirY.toFixed(2)})`,
+      slopeMag: slopeMag.toFixed(3),
       '|torque|': torqueMag.toFixed(2),
+      sliding: this.playerState.isSliding ? 'YES' : 'no',
+      '|F_input|': fInputMag.toFixed(2),
+      '|F_down|': fDownMag.toFixed(2),
     });
   }
 

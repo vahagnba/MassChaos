@@ -45,24 +45,45 @@ export const gameConfig = {
   // How close a player must be to an item to pick it up.
   pickupRange: 1.2,
 
-  // ───── Player ─────
+  // ───── Player (force-based movement model — see GAME_STRUCTURE §9) ─────
   // Empty-handed mass. Gets summed with carried item masses outside home zone.
   playerBaseMass: 1.5,
   playerRadius: 0.35,
-  // Movement acceleration (m/s^2) on flat ground, no carry.
-  baseMoveAccel: 25,
-  // Soft cap on horizontal speed (m/s).
-  baseMoveSpeed: 6,
-  // Multipliers applied when moving against/with the slope.
-  uphillPenalty: 0.5,
-  downhillAssist: 1.3,
-  // Below this grip value (function of tilt + mass), the player starts sliding.
-  gripThreshold: 0.4,
-  // Acceleration imparted by the slope while sliding.
-  slideAccel: 8,
-  slideDamping: 0.92,
-  // Each kg carried increases movement cost by this factor.
-  carryMassPenaltyFactor: 0.08,
+  // WASD push magnitude (force, not target speed). Terminal speed on flat
+  // ground with no slope = playerInputForce / (baseDrag × mass) ≈ 6.67 m/s
+  // at mass=1.5, which matches the old baseMoveSpeed of 6. When items add
+  // mass (Day 5+), `a = F/m` naturally makes the engine feel sluggish.
+  playerInputForce: 40,
+  // Per-second linear drag applied as `v *= exp(-baseDrag × dt)`. Tunes how
+  // sharply a player stops when they release WASD and how high their
+  // terminal speed is. Higher = snappier stops, lower top speed.
+  baseDrag: 4,
+  // Downhill force per unit mass per unit sin(tilt). Real-earth g is ~10;
+  // we tune hotter so moderate tilt creates drama within seconds instead
+  // of a leisurely drift. Net downhill force on a player =
+  // totalMass × slopeGravity × sin(tiltAngle), applied along the
+  // server-broadcast downhill direction.
+  slopeGravity: 25,
+  // Grip / slide state machine (see PlayerMovement.ts and GAME_STRUCTURE §9).
+  // Flat grip threshold (force magnitude, mass-independent). Sliding begins
+  // when |F_downhill| > gripThreshold. The mass-independence is the
+  // intentional physics break — a heavier player hits this sooner at the
+  // same tilt, breaking real friction's mass-cancellation property.
+  gripThreshold: 15,
+  // Hysteresis band. Once sliding, grip is only regained when |F_downhill|
+  // drops BELOW this. Must be < gripThreshold; the gap between them is the
+  // band in which state doesn't flicker on small tilt oscillations.
+  gripReleaseThreshold: 10,
+  // Fraction of normal input force that still reaches the player while
+  // sliding. 0 = total loss of control on ice; 1 = sliding is cosmetic.
+  // 0.3 = partial control — can steer, can't accelerate fast.
+  slideInputInfluence: 0.3,
+  // Drag coefficient while sliding. Same semantic as baseDrag (continuous
+  // rate, applied as `v *= exp(-slideDrag × dt)`). Lower than baseDrag so
+  // terminal speed is higher — once you slide, you travel. Terminal speed
+  // on a constant slope is (slopeGravity × sin(tilt)) / slideDrag; mass
+  // cancels, so the hill defines the ceiling, not the payload.
+  slideDrag: 1.0,
   // Beyond this radial distance, the player falls off and respawns.
   fallRadius: 13,
 

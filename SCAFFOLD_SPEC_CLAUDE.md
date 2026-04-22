@@ -586,18 +586,20 @@ itemMasses: number[]          // e.g. [1, 2, 3, 4, 5] — drives zone count
 itemsPerClass: number         // = playerCount (set at room creation, not hardcoded)
 pickupRange: number           // proximity required to pick up
 
-// Player
-playerBaseMass: number        // e.g. 1.5
-playerRadius: number          // e.g. 0.35
-baseMoveAccel: number
-baseMoveSpeed: number
-uphillPenalty: number         // multiplier reducing speed going uphill
-downhillAssist: number        // multiplier boosting speed going downhill
-gripThreshold: number         // slope force above which sliding begins
-slideAccel: number            // acceleration added when sliding
-slideDamping: number
-carryMassPenaltyFactor: number  // speed multiplier per unit of carried mass
-fallRadius: number            // distance beyond arenaRadius = fall
+// Player (force-based movement model — see GAME_STRUCTURE §9)
+playerBaseMass: number           // e.g. 1.5
+playerRadius: number             // e.g. 0.35
+playerInputForce: number         // WASD push magnitude (force, not target speed)
+baseDrag: number                 // per-second velocity bleed when grounded and not sliding
+slopeGravity: number             // downhill force per unit mass per sin(tilt); tuned hotter than real g
+gripThreshold: number            // |F_downhill| at which grip breaks — flat, does NOT scale with mass
+gripReleaseThreshold: number     // lower bound for exiting sliding (hysteresis)
+slideInputInfluence: number      // 0..1 multiplier on input force while sliding (partial control)
+slideDamping: number             // friction replacement while sliding (per-tick discrete bleed)
+fallRadius: number               // distance beyond arenaRadius = fall
+// Note: no uphillPenalty / downhillAssist / slideAccel — the force-based vector
+// sum produces those effects without explicit multipliers. Mass-dependent
+// "engine feel" is implicit via a = F/m once items give real mass variation (Day 5+).
 
 // Camera
 cameraDistance: number        // e.g. 10

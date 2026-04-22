@@ -206,31 +206,39 @@ Clip: player moving from center to edge and back while arena tilts. Both tabs sh
 ## Day 4 — Slope movement and sliding
 
 ### Goal
-Make movement respond to the tilted arena in a readable, tunable way.
+Make movement respond to the tilted arena in a readable, tunable way, using a **force-based near-physics model** (see GAME_STRUCTURE §9). Input and slope are summed as vectors; no artificial uphill/downhill multipliers.
 
 ### Tasks
-1. Compute local downhill vector from arena tilt on client (derived from server tilt state)
-2. Modify movement:
-   - uphill feels harder (`uphillPenalty`)
-   - downhill feels easier/faster (`downhillAssist`)
-3. Add grip model:
-   - if slope force > `gripThreshold`, slide begins
-   - `isSliding` flag set on player state
-4. Add slide velocity and damping
-5. Player can still fight for control while sliding (partial input influence)
-6. Expose all tuning params in config:
-   - `uphillPenalty`, `downhillAssist`, `gripThreshold`, `slideAccel`, `slideDamping`
-7. Add debug readouts: slope vector, grip/slip state, actual movement vector
+1. Derive a `slopeVec: Vec2` on the client from `room.state.arena` — direction is the downhill unit vector, magnitude is `sin(tiltAngleRad)`. Pass it into the pure `updatePlayerMovement` integrator (keep the sim module free of THREE / Colyseus imports).
+2. Replace the current "input → target velocity" model with a **force-based** one:
+   - WASD produces an input force of magnitude `playerInputForce` in the chosen direction.
+   - Downhill force `F_downhill = totalMass × slopeGravity × slopeVec` is added every tick.
+   - Velocity is integrated as `v += (F_input + F_downhill) / mass × dt`, with drag/friction damping toward zero.
+   - No `uphillPenalty` / `downhillAssist` multipliers — the uphill-feels-heavy effect emerges naturally from vector addition.
+3. Grip + sliding state machine with hysteresis:
+   - Enter sliding when `|F_downhill| > gripThreshold` (flat threshold — does NOT scale with mass, so heavier players slip at shallower tilts; this is the intentional physics break).
+   - Exit sliding when `|F_downhill| < gripReleaseThreshold`.
+   - Set `isSliding: boolean` on the local movement state.
+4. While sliding:
+   - Input force multiplied by `slideInputInfluence` (0..1) — player retains partial control.
+   - Standard drag is replaced by `slideDamping` (looser, so the player actually travels).
+5. Expose all tuning params in config: `playerInputForce`, `slopeGravity`, `gripThreshold`, `gripReleaseThreshold`, `slideInputInfluence`, `slideDamping`.
+6. Debug readouts (overlay + gizmos):
+   - Numeric: `|F_input|`, `|F_downhill|`, `isSliding`, slope magnitude.
+   - Visual: pawn-relative downhill arrow (extend `playerVectors.ts`); optional input-vs-velocity pair.
 
 ### Acceptance criteria
-- steep tilt causes visible sliding
-- moderate tilt is still playable
-- uphill/downhill difference is obvious
-- controls remain intuitive, not muddy
-- sliding state is visible in debug overlay
+- Steep tilt causes visible sliding; the heavier the player, the shallower the tilt that breaks grip.
+- Moderate tilt is still playable — you can fight uphill, but it's clearly harder.
+- Uphill/downhill difference is obvious in feel, with no explicit multiplier coefficients in the code.
+- Once sliding, player can still influence direction but not stop outright.
+- Sliding state visible in debug overlay; second tab sees the same tilt / force numbers.
 
 ### Deliverable
-Clip: deliberate sliding demonstration on a tilted arena.
+Clip: one player drives hard tilt, the other player on the lighter side fights uphill, loses grip when the tilt steepens, and slides toward the edge while still trying to steer.
+
+### Out of scope for Day 4 (defer to Day 5+)
+- Mass-dependent "engine feel" / top-speed drop under heavy load. The `a = F/m` model we're building already produces this for free, but it can't be tuned or seen until items give real mass variation.
 
 ---
 

@@ -184,15 +184,41 @@ Vertical motion does **not** drive tilt. Tilt is derived from horizontal positio
 
 ## 9. Movement model philosophy
 
-Movement should be intuitive first, realistic second.
+Movement should be intuitive first, realistic second. The simulation is **near-physics** — close enough to Newton that player intuition about pushes, slopes, and inertia works out of the box, but deliberately tuned for drama rather than realism.
 
-### Required movement truths
-- moving uphill feels harder (speed reduced by `uphillPenalty`)
-- moving downhill feels easier and faster (speed boosted by `downhillAssist`)
-- stopping while going downhill is harder
-- steep slopes trigger sliding when slope force exceeds `gripThreshold`
-- carrying more mass reduces movement control (scales with `totalMass`)
-- collisions feel forceful but controlled
+### How the model works — forces, not target speeds
+The player is a **force source**. WASD doesn't set a target velocity; it pushes the pawn in a direction with a fixed force. The slope provides an **always-on downhill force** whose magnitude scales with player mass and tilt angle (see below). The pawn's velocity each tick is the vector sum of those forces, integrated over time, with drag/friction damping toward zero when nothing is pushing.
+
+Because input and downhill are summed as vectors:
+- Pushing uphill feels heavy naturally — input fights the downhill pull, no artificial penalty coefficient.
+- Pushing downhill feels accelerating naturally — the forces align and velocity grows.
+- Pushing across-slope drifts sideways — the perpendicular component picks up downhill velocity over time as the always-on force bleeds in.
+
+### Downhill force — mass matters, realistically
+`F_downhill = totalMass × slopeGravity × sin(tiltAngle)`
+
+This is standard inclined-plane physics: `sin(θ)` is the component of gravity along the slope. Mass scales the force linearly — a heavier player feels more pull.
+
+### Grip and sliding — mass matters, deliberately
+Real physics has a trap: if friction also scaled linearly with mass (as it does on Earth: `friction ∝ m·g·cos θ`), mass would cancel out of the slide-vs-grip check and heavy and light players would slip at exactly the same tilt angle. That destroys the core thesis of this game, which is that heavy carries are riskier. So we **deliberately break the friction law**:
+
+- The **grip threshold is a flat number**, independent of mass.
+- Because downhill force grows with mass but grip doesn't, a heavier player's force crosses the threshold at a shallower tilt — they start sliding sooner.
+- Once sliding, the player's input force is reduced (partial control, not zero), and normal friction is replaced with a looser slide damping so they actually slide instead of stopping quickly.
+- Coming out of a slide uses a lower release threshold (hysteresis) to avoid flicker near the boundary.
+
+Sliding acceleration still uses `a = F/m`, so once you're slipping, light and heavy players slide at similar *rates* — but the heavy player built more velocity before grip broke and has more momentum, giving the "runaway juggernaut" feel without a second physics break.
+
+### Tuned for drama, not realism
+Real-earth slope physics at a 26° tilt would be mild. For this game we tune hotter:
+- `slopeGravity` is stronger than real `g`, so tilt matters fast.
+- Grip threshold is low enough that **moderate** tilt is already risky with a heavy load.
+- Slide damping is light enough that once you're slipping, you really travel.
+
+The goal is tilt changes creating **drama within seconds**, not a leisurely drift.
+
+### Future extension (items land in Day 5)
+When a player's total mass can swing widely (carrying 3 items at 5kg each + base mass), the existing `a = F/m` means their input-driven acceleration drops proportionally — heavy carriers feel sluggish to steer. That "engine struggles under load" flavor comes for free from the model we're building; we just can't tune it until items give us real mass variation to test against.
 
 ### Control goal
 The player should usually feel:
