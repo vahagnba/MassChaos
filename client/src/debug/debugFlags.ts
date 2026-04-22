@@ -40,6 +40,11 @@ export const debugFlags = {
   enabled: params.get('debug') === '1',
   // Seeded from config; mutated by M key. Not part of the frozen config.
   cameraRelativeMovement: gameConfig.cameraRelativeMovement as boolean,
+  // Mass override for Day 4 tuning. Simulates the "carrying items" feel
+  // before Day 5 ships the real pickup/drop pipeline. Digits 1–9 set it
+  // directly, 0 resets to playerBaseMass. Game.ts reads this every frame
+  // and writes it into playerState.mass.
+  debugMass: gameConfig.playerBaseMass as number,
 };
 
 /** Flip debug on/off. Also syncs the overlay's visibility — the overlay div
@@ -57,6 +62,9 @@ export function toggleDebug(): void {
 // M key flips the movement mode (camera-relative ↔ world-relative) at runtime
 // — always available, not gated on debug, so you can feel both modes during
 // normal play without toggling the HUD.
+// Digit keys 1–9 override debugMass to simulate carrying heavy items (Day 4
+// tuning). 0 resets to playerBaseMass. Event uses `e.code` (Digit0..Digit9)
+// so shift-layered punctuation like '!' doesn't also trigger.
 window.addEventListener('keydown', (e) => {
   if (e.key === 'F1') {
     e.preventDefault();
@@ -65,6 +73,12 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'm' || e.key === 'M') {
     debugFlags.cameraRelativeMovement = !debugFlags.cameraRelativeMovement;
+    return;
+  }
+  // Digit0..Digit9 → Mass override. `e.code` avoids shift-layered keys.
+  if (e.code.startsWith('Digit')) {
+    const n = Number(e.code.slice(5));
+    debugFlags.debugMass = n === 0 ? gameConfig.playerBaseMass : n;
   }
 });
 

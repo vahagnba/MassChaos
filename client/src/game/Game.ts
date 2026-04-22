@@ -147,6 +147,12 @@ export class Game {
     // 1) Sample raw keyboard input (W/S on y-axis, A/D on x-axis).
     const input = getInputVector();
 
+    // 1a) Day 4 tuning knob: mass can be overridden at runtime via digit keys
+    //     (see debugFlags). On Day 5+ this is replaced by the carried-items
+    //     sum; for now it lets us feel heavy-player grip loss without shipping
+    //     pickup/drop yet.
+    this.playerState.mass = debugFlags.debugMass;
+
     // 2) Pick the rotation angle to apply to input before integration.
     //    - Camera-relative (default): rotate by -cameraYaw so W always goes
     //      toward camera forward. See PlayerMovement's header for the math.
@@ -334,6 +340,7 @@ export class Game {
       slopeMag: slopeMag.toFixed(3),
       '|torque|': torqueMag.toFixed(2),
       sliding: this.playerState.isSliding ? 'YES' : 'no',
+      mass: this.playerState.mass.toFixed(1),
       '|F_input|': fInputMag.toFixed(2),
       '|F_down|': fDownMag.toFixed(2),
     });
