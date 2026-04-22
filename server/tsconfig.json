@@ -2,11 +2,11 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
+    "useDefineForClassFields": false,
     "moduleResolution": "bundler",
     "esModuleInterop": true,
     "strict": true,
     "outDir": "dist",
-    "rootDir": "src",
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "declaration": true,
@@ -15,6 +15,5 @@
       "shared/*": ["../shared/*"]
     }
   },
-  "include": ["src/**/*"],
-  "references": [{ "path": "../shared" }]
+  "include": ["src/**/*"]
 }

@@ -106,6 +106,7 @@ Screenshot of arena + server console showing two connected clients.
 ### Goal
 Move one local player around a flat arena. Camera follows with mouse orbit and scroll zoom.
 
+<!-- OLD DESIGN (world-relative WASD; left OR right drag orbit)
 ### Tasks
 1. Create `PlayerState` type (see SCAFFOLD_SPEC_CLAUDE §8):
    - position, velocity, facing, baseMass, carriedItemIds[], totalMass, radius, color, isSliding, isRespawning, score
@@ -128,6 +129,38 @@ Move one local player around a flat arena. Camera follows with mouse orbit and s
 - player moves smoothly with WASD and arrows
 - WASD direction does not change when camera is orbited
 - mouse drag orbits camera cleanly
+- scroll zooms in/out within config limits
+- trail does not clutter the screen
+-->
+
+<!-- UPDATED DESIGN -->
+### Tasks
+1. Create `PlayerState` type (see SCAFFOLD_SPEC_CLAUDE §8):
+   - position, velocity, facing, baseMass, carriedItemIds[], totalMass, radius, color, isSliding, isRespawning, score
+2. Implement keyboard input (WASD + arrow keys):
+   - raw 2D axes (W/S on forward axis, A/D on strafe axis); movement module rotates this by the camera angle when `cameraRelativeMovement` is true
+3. Add flat-ground movement:
+   - acceleration, deceleration, max speed
+   - pure module takes `cameraForwardAngleRad` as input; no camera or THREE imports inside the sim
+4. Add chase camera with mouse orbit:
+   - **right mouse button held + drag** = horizontal orbit around player (no orbit while button is up)
+   - scroll wheel = zoom in/out (clamped to config min/max)
+   - smooth position damping
+   - left mouse button is left free for future gameplay actions
+   - `cameraDistance`, `cameraAngle`, `cameraOrbitSensitivity`, `cameraZoomSensitivity`, `cameraDamping` all in config
+5. Add visible player placeholder:
+   - emissive sphere core + torus/tire shell
+   - player color from config array
+6. Add short trail prototype
+7. Add debug readouts: input vector, player position, speed, camera orbit angle, movement mode (camera-rel / world-rel)
+8. Wire up the movement-mode toggle:
+   - add `cameraRelativeMovement: boolean` to shared config (default `true`)
+   - **M key** flips the mode at runtime; debug overlay shows the current mode
+
+### Acceptance criteria
+- player moves smoothly with WASD and arrows
+- in camera-relative mode (default), W always drives the pawn toward the camera's forward direction; pressing M switches to world-relative and W goes world-north regardless of camera angle
+- mouse is free by default; holding right-click and dragging orbits the camera cleanly; releasing stops orbit
 - scroll zooms in/out within config limits
 - trail does not clutter the screen
 
@@ -466,7 +499,8 @@ Playable link + short retrospective.
 ## After Day 12 — Best next expansion order
 
 1. Tighten core loop feel: tilt response, carry weight feel, collision
-2. Improve camera: optional camera-relative movement as a setting
+<!-- OLD DESIGN: "2. Improve camera: optional camera-relative movement as a setting" — resolved: camera-relative is the default from Day 2 onward, world-relative is the opt-in. -->
+2. Settings UI to expose the `cameraRelativeMovement` toggle (and the M hotkey) outside of debug mode
 3. Add team modes fully if scaffold was only partial
 4. Sound pass
 5. Add real matchmaking only after the base loop is proven fun with strangers

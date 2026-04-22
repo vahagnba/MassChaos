@@ -349,6 +349,7 @@ The server broadcasts final item positions to all clients.
 
 ## 11. Movement model
 
+<!-- OLD DESIGN (world-relative movement)
 Suggested inputs:
 - raw input vector (from keyboard, world-relative — not camera-relative)
 - arena downhill vector
@@ -371,6 +372,33 @@ Suggested inputs:
 Movement direction is always **world-relative**, not camera-relative.
 The camera can orbit freely without changing movement direction.
 This keeps controls predictable on a tilting surface.
+-->
+
+<!-- UPDATED DESIGN -->
+Suggested inputs:
+- raw input vector (from keyboard, 2D axes — W/S on forward axis, A/D on strafe axis)
+- camera horizontal forward angle (radians) — passed in by the caller, movement module has no camera dependency
+- `cameraRelativeMovement` flag (config boolean) — when `true`, rotate raw input by the camera angle before integration; when `false`, treat raw input as world-space directly
+- arena downhill vector
+- gravity-along-plane force
+- grip threshold
+- slide acceleration
+- carry penalty (scales with `totalMass`)
+
+### Update order
+1. read raw input (keyboard axes)
+2. resolve move direction — if `cameraRelativeMovement`, rotate raw input by `cameraForwardAngleRad`; else use raw input as world-space
+3. compute slope effect
+4. decide grip vs slip
+5. update velocity
+6. update position
+7. resolve arena bounds / fall
+8. update facing
+
+### Design note
+Default is **camera-relative** movement: W always drives the pawn toward the camera's forward direction, regardless of camera yaw. A config flag `cameraRelativeMovement: boolean` (default `true`) switches to world-relative mode, and a debug hotkey (M) toggles it at runtime for side-by-side comparison during tuning.
+
+The movement module itself stays portable: it takes `cameraForwardAngleRad` as an input parameter and performs the rotation internally. It does not import any camera or THREE code, so it can move to the server unchanged when movement becomes server-authoritative.
 
 ---
 
@@ -379,11 +407,22 @@ This keeps controls predictable on a tilting surface.
 ### Primary view
 Third-person chase camera following the local player from behind and above.
 
+<!-- OLD DESIGN (left OR right drag; world-relative WASD)
 ### Mouse camera controls
 - **Mouse drag (left button held) or right-click drag**: orbits the camera horizontally around the player
 - **Scroll wheel**: zooms in/out (clamped to `cameraMinDistance` / `cameraMaxDistance`)
 - Camera always looks at the player position
 - WASD/arrow movement remains world-relative regardless of camera angle
+-->
+
+<!-- UPDATED DESIGN -->
+### Mouse camera controls
+- **Mouse is free by default** — no camera orbit while the cursor moves normally.
+- **Right mouse button held + drag**: orbits the camera horizontally around the player. Releasing the button stops orbiting.
+- **Scroll wheel**: zooms in/out (clamped to `cameraMinDistance` / `cameraMaxDistance`).
+- Camera always looks at the player position.
+- WASD/arrow movement is **camera-relative** by default (`cameraRelativeMovement: true`): W drives the pawn toward camera forward, A/D strafe in screen space. Flip the config flag or press M to switch to world-relative for comparison.
+- Left mouse button is intentionally unused — reserved for future gameplay actions (pickup / throw / ability).
 
 ### Implementation
 This is a free-orbit camera. The camera position is computed from:
@@ -394,8 +433,16 @@ This is a free-orbit camera. The camera position is computed from:
 
 All three are in `gameConfig.ts`. Mouse sensitivity is also a config value.
 
+<!-- OLD DESIGN (world-relative only)
 ### Why free orbit, not camera-relative movement
 On a tilting arena, camera-relative WASD creates confusing interactions — the player may intend to go "up" but the slope and the camera are disagreeing about which direction that is. World-relative WASD is more predictable under tilt.
+-->
+
+<!-- UPDATED DESIGN -->
+### Why camera-relative by default (with a world-relative toggle)
+Camera-relative WASD matches the convention most 3D action games use, so new players are not fighting their own instincts in the first ten seconds. The risk under tilt — that "forward" from camera-space may not be the same as "uphill" — is real but manageable: the arena is always centered on the player's view, tilt is modest in magnitude, and the debug radar + vectors make the actual motion direction visible for tuning.
+
+World-relative remains one config toggle away. If playtesting shows camera-relative becomes confusing on steep slopes, we flip `cameraRelativeMovement` to `false` and ship world-relative without touching the movement code. The M hotkey lets us A/B this in a live session.
 
 ### Day 2 implementation note
 Mouse orbit is not hard to add alongside chase camera — it is approximately 30-40 lines on top of basic follow logic. Implement it on Day 2 together with the player.
@@ -569,6 +616,9 @@ teamColors: string[]          // 6 distinct hex colors
 // Scoring
 scorePerKgDelivered: number   // always 1 (score = item.mass), keep explicit
 
+// Movement / control mode
+cameraRelativeMovement: boolean   // default true — WASD rotates with camera yaw; false = world-relative
+
 // Debug / visuals
 debugDefault: boolean
 trailLength: number
@@ -642,7 +692,8 @@ The scaffold is successful if:
 ## 21. Open decisions that remain intentionally flexible
 
 - whether zone ring lines are visible in non-debug play mode
-- whether camera-relative movement is added as an option later
+<!-- OLD DESIGN: "- whether camera-relative movement is added as an option later" — resolved: camera-relative is now the default, world-relative is the opt-in toggle. -->
+- whether to keep the M-key movement-mode toggle in release builds or restrict it to debug only
 - exact acceleration lane gameplay effect vs visual-only
 - whether player-vs-player collision is custom impulse or Rapier-assisted
 - exact timing of Colyseus authority vs client prediction model

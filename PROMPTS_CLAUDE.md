@@ -36,10 +36,18 @@ Visual direction:
 - radar minimap in corner: tilt color gradient, item dots + values, player colored dots
 
 Camera:
+<!-- OLD DESIGN (world-relative WASD, left/right mouse drag orbit)
 - third-person chase camera
 - mouse drag = free horizontal orbit around player (world-relative controls, not camera-relative)
 - scroll wheel = zoom in/out (config min/max)
 - WASD/arrows = movement always world-relative regardless of camera angle
+-->
+<!-- UPDATED DESIGN -->
+- third-person chase camera
+- mouse is free by default; **right mouse button held + drag** orbits the camera horizontally around the player (release to stop orbiting)
+- scroll wheel = zoom in/out (config min/max)
+- left mouse button is reserved for future gameplay actions
+- WASD/arrows = **camera-relative** by default (`cameraRelativeMovement: true`): W drives the pawn toward camera forward. Flip the config flag or press **M** at runtime to switch to world-relative. The movement module takes the camera's horizontal forward angle as an input parameter and has no THREE/camera imports.
 
 Engineering rules:
 - keep scope tight; do not add features not requested
@@ -199,6 +207,7 @@ Keep it lean. State what you left out at the end.
 
 ### Day 2 — player and camera
 
+<!-- OLD DESIGN (world-relative WASD, left/right drag orbit)
 ```md
 Add one controllable player pawn with a chase camera that supports mouse orbit and scroll zoom.
 
@@ -216,6 +225,37 @@ Need:
 - debug readouts: input vector, position, speed, camera orbit yaw
 
 WASD direction must remain world-relative when camera is orbited.
+No tilt logic yet.
+State what you left out at the end.
+```
+-->
+
+<!-- UPDATED DESIGN -->
+```md
+Add one controllable player pawn with a chase camera that supports right-click orbit and scroll zoom.
+
+Need:
+- PlayerState type: position, velocity, facing, baseMass, carriedItemIds[], totalMass, radius, color, isSliding, isRespawning, score
+- WASD + arrow key movement, camera-relative by default:
+  - raw 2D input (W/S on forward axis, A/D on strafe axis)
+  - pure movement module accepts `cameraForwardAngleRad: number` and a `cameraRelativeMovement: boolean` from config; rotates raw input before integration when the flag is true
+  - no camera or THREE imports in the movement module — it stays portable for the server
+- flat-ground movement: acceleration, deceleration, max speed
+- chase camera with:
+  - mouse free by default; **right mouse button held + drag** = horizontal orbit around player; release = stop orbit
+  - scroll wheel = zoom in/out, clamped to cameraMinDistance / cameraMaxDistance
+  - smooth damping on position
+  - left mouse button is unused (reserved for later gameplay)
+  - all camera params in config: cameraDistance, cameraAngle, cameraOrbitSensitivity, cameraZoomSensitivity, cameraDamping
+- player visual: emissive sphere core + torus/tire shell
+- short trail prototype
+- debug readouts: input vector, position, speed, camera orbit yaw, current movement mode
+- movement-mode toggle:
+  - add `cameraRelativeMovement: boolean` to shared config (default `true`)
+  - **M key** flips the mode at runtime
+  - debug overlay shows which mode is active
+
+Acceptance: in camera-relative mode W always drives the pawn toward camera forward regardless of orbit yaw; pressing M switches to world-relative where W is world-north regardless of camera angle.
 No tilt logic yet.
 State what you left out at the end.
 ```
@@ -477,8 +517,11 @@ Then propose:
 Review the camera and radar systems.
 
 Camera checklist:
-- does mouse orbit feel smooth and not fight player movement?
-- is WASD truly world-relative when camera is orbited to any angle?
+- does mouse orbit (right-click hold + drag) feel smooth and not fight player movement?
+<!-- OLD DESIGN: "is WASD truly world-relative when camera is orbited to any angle?" -->
+- in camera-relative mode (default), does W always drive the pawn toward camera forward regardless of orbit yaw?
+- does the **M key** toggle cleanly switch between camera-relative and world-relative without glitching facing or velocity?
+- in world-relative mode, does WASD direction stay constant as the camera orbits?
 - is zoom clamped correctly at min and max?
 - does camera damping feel responsive without being laggy?
 - does the camera maintain arena edge readability during max tilt?

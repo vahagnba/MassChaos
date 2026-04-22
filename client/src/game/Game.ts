@@ -1,24 +1,111 @@
+/**
+ * client/src/game/Game.ts — Client-side engine class.
+ *
+ * Purpose:
+ *   Glue renderer + scene + orbit camera + player mesh + trail together,
+ *   own the requestAnimationFrame loop, and drive the per-frame
+ *   input → simulation → render sync → draw pipeline.
+ *
+ * Day 2 scope:
+ *   - One LOCAL player, simulated locally via the pure movement module.
+ *   - World-relative WASD input; right-mouse orbit + scroll zoom camera.
+ *   - Fading trail behind the pawn.
+ *   - Remote players NOT rendered yet (Colyseus room is connected in
+ *     main.ts but position sync is a Day 4 task).
+ *
+ * Why movement lives on the client for now:
+ *   The movement integrator (sim/player/PlayerMovement.ts) is pure —
+ *   no THREE, no DOM. When movement goes server-authoritative on Day
+ *   3/4, that same file moves to the server untouched. Game.ts will
+ *   then feed input to the server and reconcile against broadcast
+ *   state instead of running updatePlayerMovement locally.
+ */
 import * as THREE from 'three';
+import { Room } from 'colyseus.js';
 import { createRenderer } from '../render/createRenderer';
 import { createScene } from '../render/createScene';
-import { createCamera } from '../render/createCamera';
+import { OrbitCamera } from '../render/OrbitCamera';
 import { addLights } from '../render/lights';
+import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
+import { Trail } from '../render/trail';
 import { updateDebugOverlay } from '../debug/debugOverlay';
+import { debugFlags } from '../debug/debugFlags';
+import { PlayerVectorsDebug } from '../debug/playerVectors';
+import { ArenaVectorsDebug } from '../debug/arenaVectors';
+import { getInputVector } from '../input/keyboard';
+import {
+  updatePlayerMovement,
+  type PlayerMovementState,
+} from '../sim/player/PlayerMovement';
+import { gameConfig } from '../config/gameConfig';
+import type { NetworkState } from 'shared/types';
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
   private arenaGroup: THREE.Group;
+  private orbitCamera: OrbitCamera;
+  private playerMesh: PlayerMeshHandles;
+  private trail: Trail;
+  private vectorsDebug: PlayerVectorsDebug;
+  private arenaDebug: ArenaVectorsDebug;
   private clock = new THREE.Clock();
+
+  // Network room handle. Null until attachRoom() is called by main.ts after
+  // joinOrCreate resolves. The game loop gates all network I/O on this.
+  private room: Room<NetworkState> | null = null;
+
+  // Throttle outbound position messages. Server ticks at serverTickRate;
+  // matching that rate is plenty — more just wastes bandwidth.
+  private posSendIntervalSec = 1 / gameConfig.serverTickRate;
+  private posSendAccum = 0;
+
+  // Smoothed arena tilt applied visually. The server broadcasts a discrete
+  // value per tick; a client-side lerp hides the stepping and makes the
+  // arena feel like it's settling rather than teleporting.
+  private visualTiltX = 0;
+  private visualTiltZ = 0;
+
+  // Local player simulation state. Narrow subset of the shared PlayerState —
+  // the movement integrator only reads/writes position, velocity, facing.
+  // When movement moves to the server, this becomes a "predicted local view"
+  // that reconciles against broadcast state.
+  private playerState: PlayerMovementState = {
+    position: { x: 0, y: 0 },
+    velocity: { x: 0, y: 0 },
+    facing: { x: 0, y: 1 },
+  };
 
   constructor() {
     this.renderer = createRenderer();
     const sceneData = createScene();
     this.scene = sceneData.scene;
     this.arenaGroup = sceneData.arenaGroup;
-    this.camera = createCamera();
+    this.orbitCamera = new OrbitCamera();
     addLights(this.scene);
+
+    // Placeholder color — use first team slot until the server assigns
+    // us one via the room state (wired on Day 4).
+    const playerColor = gameConfig.teamColors[0];
+    this.playerMesh = createPlayerMesh(playerColor);
+    this.scene.add(this.playerMesh.group);
+
+    // Trail ribbon width matches the tire's tread width so the pawn's
+    // track looks like a real tire mark, not a hairline.
+    this.trail = new Trail(playerColor, this.playerMesh.tireTubeR);
+    this.scene.add(this.trail.mesh);
+
+    // Visual debug gizmo (movement / forward / wings). Self-gates on
+    // debugFlags.enabled, so it's safe to always add to the scene.
+    this.vectorsDebug = new PlayerVectorsDebug();
+    this.scene.add(this.vectorsDebug.group);
+
+    // Arena tilt gizmo (tilt arrow, torque arrow, per-player contributions).
+    // Added to the world scene (NOT arenaGroup) so the arrows stay in
+    // world coords — they visualize the tilt in an un-tilted reference
+    // frame, which is easier to read.
+    this.arenaDebug = new ArenaVectorsDebug();
+    this.scene.add(this.arenaDebug.group);
   }
 
   start(): void {
@@ -26,23 +113,186 @@ export class Game {
     this.loop();
   }
 
+  /** Attach a Colyseus room after join. Safe to call before or after start();
+   *  the loop self-gates on `this.room`. Called from main.ts once the room
+   *  handle resolves. */
+  attachRoom(room: Room<NetworkState>): void {
+    this.room = room;
+  }
+
   private loop = (): void => {
     requestAnimationFrame(this.loop);
     const dt = this.clock.getDelta();
-    this.update(dt);
+    // elapsedTime keeps counting after getDelta(). Used as an absolute
+    // timestamp by the trail.
+    const elapsed = this.clock.elapsedTime;
+    this.update(dt, elapsed);
     this.render();
   };
 
-  private update(dt: number): void {
+  private update(dt: number, elapsed: number): void {
+    // 1) Sample raw keyboard input (W/S on y-axis, A/D on x-axis).
+    const input = getInputVector();
+
+    // 2) Pick the rotation angle to apply to input before integration.
+    //    - Camera-relative (default): rotate by -cameraYaw so W always goes
+    //      toward camera forward. See PlayerMovement's header for the math.
+    //    - World-relative (M key): pass 0 → rotation is identity → W goes
+    //      world-north regardless of camera.
+    const cameraForwardAngleRad = debugFlags.cameraRelativeMovement
+      ? -this.orbitCamera.getYawRad()
+      : 0;
+
+    // 3) Step the simulation. Pure function — writes to playerState in place.
+    updatePlayerMovement(
+      this.playerState,
+      { move: input, cameraForwardAngleRad },
+      dt,
+      gameConfig,
+    );
+
+    // 4) Sync render transform from sim state.
+    //    Sim Vec2: .x = world X, .y = world Z.
+    const p = this.playerState.position;
+    const g = this.playerMesh.group;
+    g.position.x = p.x;
+    g.position.z = p.y;
+    const f = this.playerState.facing;
+    if (f.x !== 0 || f.y !== 0) {
+      // atan2(x, z) because THREE's "forward" for rotation.y=0 points
+      // toward -Z, and we want the pawn to look along (f.x, f.y).
+      g.rotation.y = Math.atan2(f.x, f.y);
+    }
+
+    // 4a) Roll the tire. For a wheel of radius r rolling without slipping,
+    //     angular speed = linear speed / r. Because the tire is wrapped in
+    //     `tireAxle` (which rotates its local Z to world-horizontal), we
+    //     spin the tire around its own local Z for clean rolling. Facing
+    //     is kept aligned with velocity by PlayerMovement, so using
+    //     |velocity| is equivalent to projecting onto facing.
+    const vx = this.playerState.velocity.x;
+    const vy = this.playerState.velocity.y;
+    const speed = Math.hypot(vx, vy);
+    this.playerMesh.tire.rotation.z -= (speed * dt) / gameConfig.playerRadius;
+
+    // 5) Trail + camera follow.
+    this.trail.update(p, elapsed);
+    this.orbitCamera.update(p, dt);
+
+    // 5b) Debug vectors (gated on debugFlags internally).
+    this.vectorsDebug.update(p, this.playerState.facing, this.playerState.velocity);
+
+    // Colyseus populates `room.state` asynchronously. Nested schema
+    // objects exist immediately, but individual fields only become numbers
+    // AFTER the server has actually written to them — Colyseus doesn't
+    // sync untouched default values in the initial snapshot. Read fields
+    // through a `?? 0` fallback so undefined reads as zero rather than
+    // poisoning downstream math with NaN.
+    //
+    // stateInfo: human-readable diagnostic surfaced in the debug HUD.
+    let stateInfo = 'ready';
+    let stateReady = false;
+    if (!this.room) stateInfo = 'no-room';
+    else if (!this.room.state) stateInfo = 'no-state';
+    else if (!this.room.state.arena) stateInfo = 'no-arena';
+    else if (!this.room.state.players) stateInfo = 'no-players';
+    else stateReady = true;
+
+    if (stateReady) {
+      this.arenaDebug.update(this.room!.state.arena, this.room!.state.players);
+    }
+
+    // 5c) Network send. Day 3 stopgap: push local position to server at the
+    //     server tick rate. Day 4 will replace this with input + reconcile.
+    //     Safe to send as soon as the room exists — only READING state needs
+    //     the sync guard above.
+    this.posSendAccum += dt;
+    if (this.room && this.posSendAccum >= this.posSendIntervalSec) {
+      this.posSendAccum = 0;
+      this.room.send('pos', { x: p.x, z: p.y });
+    }
+
+    // 5d) Apply server-authoritative arena tilt.
+    //     The server broadcasts the tilt vector in arena-plane coords
+    //     (tiltDirX/Y is the unit downhill direction, tiltAngleRad its
+    //     magnitude). We rotate arenaGroup around an axis perpendicular
+    //     to that direction so the downhill side drops.
+    //
+    //     Axis derivation: for a downhill unit vector d = (dx, dz) on the
+    //     XZ plane, we need the point at r × d to move in -Y under rotation.
+    //     k × p has Y component = (kz·px − kx·pz); setting k = (dz, 0, -dx)
+    //     gives -(dx²+dz²) = -1 which is exactly what we want. (The opposite
+    //     sign was my earlier bug — it made the heavy side rise.)
+    //     Smooth toward target each frame so tick granularity is hidden.
+    let tiltAngle = 0;
+    let tiltDx = 0;
+    let tiltDz = 0;
+    let torqueMag = 0;
+    if (stateReady) {
+      const a = this.room!.state.arena;
+      tiltAngle = a.tiltAngleRad ?? 0;
+      tiltDx = a.tiltDirX ?? 0;
+      tiltDz = a.tiltDirY ?? 0;
+      const tx = a.totalTorqueX ?? 0;
+      const tz = a.totalTorqueY ?? 0;
+      torqueMag = Math.hypot(tx, tz);
+    }
+    const targetTiltX = tiltDx * tiltAngle;
+    const targetTiltZ = tiltDz * tiltAngle;
+    // Frame-rate independent lerp: approach ~63% of the gap each 100ms.
+    const tiltLerpAlpha = 1 - Math.exp(-dt / 0.1);
+    this.visualTiltX += (targetTiltX - this.visualTiltX) * tiltLerpAlpha;
+    this.visualTiltZ += (targetTiltZ - this.visualTiltZ) * tiltLerpAlpha;
+    const mag = Math.hypot(this.visualTiltX, this.visualTiltZ);
+    if (mag > 1e-6) {
+      const invMag = 1 / mag;
+      const axisX = this.visualTiltZ * invMag;
+      const axisZ = -this.visualTiltX * invMag;
+      this.arenaGroup.quaternion.setFromAxisAngle(
+        new THREE.Vector3(axisX, 0, axisZ),
+        mag,
+      );
+    } else {
+      this.arenaGroup.quaternion.identity();
+    }
+
+    // 6) Debug overlay. The values compute every frame for FPS continuity;
+    //    the DOM write is gated inside updateDebugOverlay. `speed` was
+    //    already computed above for the tire rolling animation — reuse it.
+    // Read the server's mirror of our own player position. If the `pos`
+    // messages are flowing, this tracks our local pos with ~50ms lag. If
+    // it stays at (0, 0), pos messages aren't arriving or the server isn't
+    // handling them.
+    let serverPos = 'n/a';
+    let serverPlayers = 0;
+    let mySid = '';
+    if (stateReady) {
+      const me = this.room!.state.players.get(this.room!.sessionId);
+      if (me) serverPos = `(${(me.x ?? 0).toFixed(2)}, ${(me.z ?? 0).toFixed(2)})`;
+      // Diagnostic: is the players map actually populated, and does MY
+      // sessionId match any key in it? If size > 0 but `me` is undefined,
+      // sessionId doesn't match — meaning client and server are probably
+      // on different room instances (stale server code, HMR glitch, etc).
+      serverPlayers = this.room!.state.players.size ?? 0;
+      mySid = this.room!.sessionId.slice(0, 4);
+    }
+
     updateDebugOverlay({
-      'arena radius': 12,
-      'home radius': 2.5,
-      'tilt angle': 0,
-      'players': 0,
+      input: `(${input.x.toFixed(2)}, ${input.y.toFixed(2)})`,
+      pos: `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`,
+      serverPos,
+      stateInfo,
+      'server.players': `${serverPlayers} (me=${mySid})`,
+      speed,
+      'yaw (deg)': (this.orbitCamera.getYawRad() * 180) / Math.PI,
+      move: debugFlags.cameraRelativeMovement ? 'camera-rel (M)' : 'world-rel (M)',
+      'tilt (deg)': ((tiltAngle * 180) / Math.PI).toFixed(1),
+      tiltDir: `(${tiltDx.toFixed(2)}, ${tiltDz.toFixed(2)})`,
+      '|torque|': torqueMag.toFixed(2),
     });
   }
 
   private render(): void {
-    this.renderer.render(this.scene, this.camera);
+    this.renderer.render(this.scene, this.orbitCamera.camera);
   }
 }

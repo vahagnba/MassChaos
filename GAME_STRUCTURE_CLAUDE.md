@@ -201,8 +201,18 @@ The player should usually feel:
 Not:
 > "The physics randomly threw me away."
 
+<!-- OLD DESIGN (world-relative movement)
 ### Camera and movement independence
 Movement direction is always **world-relative**. The camera can orbit freely without changing which direction WASD moves the player. This is especially important on a tilting surface where camera angle and slope angle may not agree.
+-->
+
+<!-- UPDATED DESIGN -->
+### Camera and movement alignment
+Movement direction is **camera-relative by default**. W moves in the camera's horizontal forward direction (camera forward projected onto the arena plane); S moves backward; A/D strafe left/right relative to camera facing. This matches standard third-person game conventions.
+
+A `cameraRelativeMovement: boolean` config flag (default `true`) and a runtime debug hotkey (e.g. the `M` key) let both modes be compared during play. When the flag is `false`, WASD is world-relative and its direction does not change when the camera orbits — useful when slope direction and camera direction disagree and the player wants a stable frame of reference.
+
+The movement module receives the camera's horizontal forward angle as an explicit input parameter (with `0` passed in when world-relative mode is active). The module has no direct dependency on camera code and therefore remains portable to the server.
 
 ---
 
@@ -300,13 +310,29 @@ Falling should matter and briefly punish mistakes, but not create long downtime.
 ### Primary view
 Third-person chase camera that follows the local player from behind and above.
 
+<!-- OLD DESIGN (free orbit on either mouse button)
 ### Mouse camera controls
 - Left-click drag or right-click drag: orbits camera horizontally around the player
 - Scroll wheel: zooms in/out (clamped to config `cameraMinDistance` / `cameraMaxDistance`)
 - Camera always looks at the player
+-->
 
+<!-- UPDATED DESIGN -->
+### Mouse camera controls
+- Mouse is free by default (normal cursor).
+- **Hold right mouse button + drag**: orbits camera horizontally around the player. Release to stop orbiting.
+- **Scroll wheel**: zooms in/out (clamped to config `cameraMinDistance` / `cameraMaxDistance`).
+- Left-click is NOT captured — reserved for future gameplay actions.
+- Camera always looks at the player.
+
+<!-- OLD DESIGN (world-relative WASD as the rationale)
 ### Why free orbit
 On a tilting arena, camera-relative WASD creates confusing interactions between slope direction and input direction. World-relative WASD is more predictable. Free orbit lets players look around to coordinate without changing their movement direction.
+-->
+
+<!-- UPDATED DESIGN -->
+### Why camera-relative by default (with a world-relative toggle)
+Camera-relative WASD matches standard third-person conventions and is the more intuitive default. The slope-vs-camera disagreement noted above is still a real concern on a tilting arena — world-relative movement is therefore retained as an opt-in via `cameraRelativeMovement: false`, so either behavior can be compared and tuned during play before committing long-term.
 
 ### All camera parameters live in config
 `cameraDistance`, `cameraAngle`, `cameraOrbitSensitivity`, `cameraZoomSensitivity`, `cameraDamping`, `cameraMinDistance`, `cameraMaxDistance`

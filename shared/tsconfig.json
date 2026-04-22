@@ -8,8 +8,7 @@
     "outDir": "dist",
     "rootDir": ".",
     "skipLibCheck": true,
-    "declaration": true,
-    "composite": true
+    "declaration": true
   },
   "include": ["**/*.ts"]
 }

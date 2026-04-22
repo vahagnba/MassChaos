@@ -37,7 +37,11 @@ These are not style preferences — they define the game:
 - **Custom sim, not physics engine.** Arena tilt, torque from mass distribution, slope force, sliding onset, and carry penalties must be custom and tunable. Rapier is allowed only for collision queries, overlap tests, and player-vs-player contact helpers. Do **not** let a rigidbody engine own the tilt mechanic.
 - **Server-authoritative multiplayer from Day 1.** Colyseus server owns simulation state. Clients send input, predict locally, reconcile on server update. There are no bots and no single-player fallback — the game is multiplayer-only (2–6 humans).
 - **Home zone is mass-neutral.** Players and items fully inside the home zone contribute zero to balance. Outside home, `playerTotalMass = baseMass + sum(carriedItemMasses)` is the active mass.
+<!-- OLD DESIGN
 - **World-relative movement.** WASD direction never changes with camera orbit. The camera orbits freely around the player; input stays in world space. This is deliberate — camera-relative controls are confusing on a tilting surface.
+-->
+<!-- UPDATED DESIGN -->
+- **Camera-relative movement by default, with a world-relative toggle.** WASD is rotated by the camera's horizontal forward angle so W always drives the pawn toward camera-forward (`cameraRelativeMovement: true` in config). The flag can be flipped in config or via the **M hotkey** at runtime to switch to world-relative. The movement module takes the camera angle as an input parameter — it has no THREE/camera imports and stays portable for the server. Mouse is free by default; right-click-hold orbits the camera, left-click is reserved for future gameplay.
 - **Score = item.mass.** The mass number shown above an item is simultaneously its balance contribution, its carry cost, and its score on delivery. Do not introduce a separate score value.
 - **Item spawn must start balanced.** Use the zone-based opposing-pair algorithm in `SCAFFOLD_SPEC_CLAUDE §10`. Zones are config-driven (`N = itemMasses.length`), not hardcoded light/medium/heavy. Items-per-class equals player count.
 - **All tunables in `gameConfig.ts` / `shared/config`.** No magic numbers scattered across logic files. The key list in `SCAFFOLD_SPEC_CLAUDE §17` is authoritative.

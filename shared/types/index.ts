@@ -1,19 +1,64 @@
+/**
+ * shared/types/index.ts — Shared type definitions used by client and server.
+ *
+ * Purpose:
+ *   Describe the shape of the simulation state so both sides agree on what a
+ *   "player", "item", "arena", and "round" look like. These types model
+ *   gameplay concepts — they are NOT the Colyseus schema classes (those live
+ *   in server/src/rooms/GameRoom.ts and are generated from these shapes).
+ *
+ * Contains:
+ *   - Vec2        — 2D vector in the arena plane (x, y where y is the Z axis).
+ *   - ArenaState  — tilt direction/angle, torque accumulator, zone count.
+ *   - PlayerState — position/velocity, mass (base + carried), slide/respawn flags.
+ *   - ItemState   — position, mass class, zone index, lifecycle state.
+ *   - GameMode    — '1v1' | '2v2' | '3v3' | 'ffa'.
+ *   - RoundState  — round phase and countdown timer.
+ *
+ * Design notes:
+ *   - We use flat structural interfaces, not classes, because Colyseus uses a
+ *     parallel decorated schema and we don't want two classes fighting over
+ *     the same concept.
+ *   - `position`/`velocity` live in the arena plane (2D) — vertical motion is
+ *     a visual rendering concern derived from tilt, not part of the sim state.
+ */
+
+/** 2D vector in the arena plane. `y` here corresponds to world-space Z. */
 export interface Vec2 {
   x: number;
   y: number;
 }
 
+/**
+ * Authoritative arena tilt state.
+ * `tiltDirection` is a unit vector pointing "downhill" in arena-plane coords.
+ * `tiltAngleRad` is the magnitude of that tilt.
+ * `totalTorque` is the most recently computed net torque — kept on state so
+ * debug tooling and clients can visualize it without recomputing.
+ */
 export interface ArenaState {
   radius: number;
   homeRadius: number;
   zoneCount: number;
   maxTiltAngleRad: number;
+  /** Unit vector in arena-plane coords pointing downhill. */
   tiltDirection: Vec2;
+  /** Magnitude of the tilt (|tiltDirection × tiltAngleRad| = full 2D tilt vector). */
   tiltAngleRad: number;
-  angularVelocity: number;
+  /** 2D angular velocity of the tilt vector — used by the spring integrator
+   *  in ArenaSim. Vec2, not scalar, because tilt itself is a 2D vector. */
+  angularVelocity: Vec2;
+  /** Net torque summed from all active (outside-home) mass this tick. */
   totalTorque: Vec2;
 }
 
+/**
+ * Per-player runtime state.
+ * `totalMass` is `baseMass + sum(carried item masses)` and is kept cached
+ * because many sim calculations (torque, grip, carry penalty) need it.
+ * `carriedItemIds` supports multi-carry — a player can hold more than one
+ * item and each contributes independently to balance.
+ */
 export interface PlayerState {
   id: string;
   teamId: string | null;
@@ -30,6 +75,12 @@ export interface PlayerState {
   score: number;
 }
 
+/**
+ * An item on the arena. State machine:
+ *   idle → carried → (delivered OR falling) → (respawn or removed)
+ * `zoneIndex` records which spawn zone it belongs to; used by the
+ * balanced-spawn algorithm to place its pair opposite.
+ */
 export interface ItemState {
   id: string;
   position: Vec2;
@@ -43,8 +94,51 @@ export interface ItemState {
 
 export type GameMode = '1v1' | '2v2' | '3v3' | 'ffa';
 
+/** Round phase + remaining time. Drives countdown overlay and round-end UI. */
 export interface RoundState {
   phase: 'waiting' | 'countdown' | 'playing' | 'ended';
   timeRemainingMs: number;
   mode: GameMode;
+}
+
+// ───────────────────────── Network wire shape ─────────────────────────
+//
+// These mirror the Colyseus @Schema classes in server/src/rooms/GameRoom.ts.
+// They describe what the client actually sees on the wire, which is a
+// stripped-down projection of the full PlayerState/ArenaState above (we
+// only replicate what's needed for rendering / HUD).
+//
+// Keep in sync with GameRoom.ts schemas. If you add a replicated field
+// server-side, add it here too so client code gets type safety.
+
+/** Replicated per-player fields. */
+export interface NetworkPlayer {
+  id: string;
+  x: number;
+  z: number;
+  color: string;
+  score: number;
+  /** baseMass + carried item masses. Day 3: equals playerBaseMass. */
+  totalMass: number;
+}
+
+/** Replicated arena tilt fields. See ArenaSchema in server GameRoom for
+ *  what each field represents. */
+export interface NetworkArena {
+  tiltDirX: number;
+  tiltDirY: number;
+  tiltAngleRad: number;
+  angularVelX: number;
+  angularVelY: number;
+  totalTorqueX: number;
+  totalTorqueY: number;
+}
+
+/** Top-level replicated room state. `players` is a Map keyed by sessionId.
+ *  `phase` is a plain string here (not the RoundState union) because
+ *  Colyseus doesn't serialize discriminated unions — widening is intentional. */
+export interface NetworkState {
+  players: Map<string, NetworkPlayer>;
+  arena: NetworkArena;
+  phase: string;
 }

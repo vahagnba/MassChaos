@@ -1,56 +1,118 @@
+/**
+ * shared/config/index.ts — Authoritative game tunables.
+ *
+ * Purpose:
+ *   Single source of truth for every numeric/gameplay constant used by both
+ *   client and server. Per CLAUDE.md rule: "All tunables in gameConfig.ts /
+ *   shared/config. No magic numbers scattered across logic files."
+ *
+ * Contains:
+ *   - `gameConfig` object — flat record grouped by subsystem (arena, items,
+ *     player, camera, multiplayer, scoring, round, debug, network).
+ *   - `GameConfig` type — typeof the object, for strongly-typed consumers.
+ *
+ * Notes:
+ *   - `as const` freezes values at the type level so consumers get literal
+ *     types (e.g. `2567` not `number`). This means you cannot mutate the
+ *     config at runtime — intentional.
+ *   - The keys here mirror SCAFFOLD_SPEC_CLAUDE §17. If you add a tunable,
+ *     add it here first, then reference it from sim/render code.
+ */
 export const gameConfig = {
-  // Arena
+  // ───── Arena ─────
+  // Disk radius in world units. Anything past `fallRadius` is "off the edge".
   arenaRadius: 12,
+  // Radius of the mass-neutral home zone at the center. Items/players inside
+  // this circle do NOT contribute to balance torque (see GAME_STRUCTURE §8).
   homeRadius: 2.5,
+  // Hard cap on how far the arena can tilt (radians). ~0.45 rad ≈ 26°.
   maxTiltAngleRad: 0.45,
+  // How quickly tilt responds to torque. Higher = twitchier.
   tiltResponse: 2.0,
+  // Per-tick damping applied to angular velocity. 0.85 = 15% bleed per tick.
   tiltDamping: 0.85,
+  // Net torque magnitude at which tilt saturates to maxTiltAngleRad.
+  // One base-mass player (1.5 kg) at the arena edge (r=12) produces torque
+  // magnitude 18, so with this at 40 a single empty player tilts to ~45%
+  // of the cap — visible but leaves headroom for multi-carry payloads
+  // (Day 5) to push the arena closer to max. Tune by feel.
+  tiltSaturationTorque: 40,
 
-  // Items
+  // ───── Items ─────
+  // Mass classes spawned per round. Length N defines the N spawn zones
+  // (see SCAFFOLD_SPEC §10). Items-per-class equals player count.
   itemMasses: [1, 2, 3, 4, 5],
+  // How close a player must be to an item to pick it up.
   pickupRange: 1.2,
 
-  // Player
+  // ───── Player ─────
+  // Empty-handed mass. Gets summed with carried item masses outside home zone.
   playerBaseMass: 1.5,
   playerRadius: 0.35,
+  // Movement acceleration (m/s^2) on flat ground, no carry.
   baseMoveAccel: 25,
+  // Soft cap on horizontal speed (m/s).
   baseMoveSpeed: 6,
+  // Multipliers applied when moving against/with the slope.
   uphillPenalty: 0.5,
   downhillAssist: 1.3,
+  // Below this grip value (function of tilt + mass), the player starts sliding.
   gripThreshold: 0.4,
+  // Acceleration imparted by the slope while sliding.
   slideAccel: 8,
   slideDamping: 0.92,
+  // Each kg carried increases movement cost by this factor.
   carryMassPenaltyFactor: 0.08,
+  // Beyond this radial distance, the player falls off and respawns.
   fallRadius: 13,
 
-  // Camera
+  // ───── Camera ─────
+  // Orbit distance from the player (world units).
   cameraDistance: 22,
+  // Polar angle above the arena plane in degrees (60° = fairly top-down).
   cameraAngle: 60,
   cameraOrbitSensitivity: 0.3,
   cameraZoomSensitivity: 0.5,
   cameraMinDistance: 5,
   cameraMaxDistance: 20,
+  // Lerp factor for camera smoothing.
   cameraDamping: 0.1,
 
-  // Multiplayer / modes
+  // ───── Multiplayer / modes ─────
   supportedModes: ['1v1', '2v2', '3v3', 'ffa'] as const,
   maxPlayersPerRoom: 6,
+  // Assigned in join order (onJoin index % length). See GameRoom.onJoin.
   teamColors: ['#00ffff', '#ff00ff', '#00ff66', '#ffaa00', '#ff3366', '#66aaff'],
 
-  // Scoring
+  // ───── Scoring ─────
+  // Score is 1:1 with mass delivered — mass IS the score (see CLAUDE.md invariant).
   scorePerKgDelivered: 1,
 
-  // Round
-  roundDurationMs: 120_000,
+  // ───── Round ─────
+  roundDurationMs: 120_000, // 2 minutes
   respawnDelayMs: 2000,
   countdownMs: 3000,
 
-  // Debug / visuals
-  debugDefault: false,
-  trailLength: 8,
-  trailFadeTime: 0.5,
+  // ───── Movement / control mode ─────
+  // When true (default), WASD is rotated by the camera's horizontal forward
+  // angle so W always drives the pawn toward camera-forward. When false, WASD
+  // is world-space (W = world-north regardless of camera). Toggle at runtime
+  // with the M key; see client/src/debug/debugFlags.ts.
+  cameraRelativeMovement: true,
 
-  // Network
+  // ───── Debug / visuals ─────
+  debugDefault: false,
+  // Max samples held in the trail buffer. At ~60fps with the 0.01m push
+  // threshold, 120 samples covers a couple of seconds of movement — long
+  // enough to read as a streak, short enough to stay readable against tilt.
+  trailLength: 120,
+  // Samples older than this are dropped, and per-vertex brightness fades
+  // to zero at this age. Combined with trailLength, sets the visible length.
+  trailFadeTime: 1.5,
+
+  // ───── Network ─────
+  // Server simulation tick rate (Hz). Client sends input independently and
+  // reconciles when state patches arrive.
   serverTickRate: 20,
   serverPort: 2567,
 } as const;

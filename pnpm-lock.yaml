@@ -38,6 +38,9 @@ importers:
       '@colyseus/monitor':
         specifier: ^0.15.0
         version: 0.15.8
+      '@colyseus/schema':
+        specifier: ^2.0.0
+        version: 2.0.37
       colyseus:
         specifier: ^0.15.0
         version: 0.15.57(@colyseus/schema@2.0.37)(express@4.22.1)
