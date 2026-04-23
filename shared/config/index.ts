@@ -75,15 +75,21 @@ export const gameConfig = {
   // Arc visual peak (world units). Purely cosmetic — affects the Y of the
   // in-flight parabola, not the final landing XZ.
   dropArcHeight: 0.8,
-  // Sky-light flash at the start of RedSteady: a translucent red cylinder
-  // rising from the item's footprint, fading out over this duration.
-  dropSkyLightMs: 1000,
-  dropSkyLightHeight: 4.0,
+  // Single-frame-ish brightness spike on the item mesh at the green → red
+  // transition. Cheap signal ("just became unstable") without spawning a
+  // separate VFX mesh. Intensity is multiplied by this factor for the
+  // first `dropFlashMs`; decays linearly back to normal.
+  dropFlashMs: 180,
+  dropFlashIntensityMultiplier: 3.0,
   // Respawn beams at the moment of teleport: red beam UP at the despawn
   // position, green beam DOWN at the spawn position. Both fade over this
   // duration, parented under arenaGroup so they tilt with the arena.
   dropBeamMs: 500,
   dropBeamHeight: 6.0,
+  // Delay between the despawn (red) beam and the arrival (green) beam.
+  // During this window the item mesh is hidden, so it visually "travels"
+  // between the two locations instead of blinking into its new spot.
+  dropRespawnTransitMs: 150,
   // ── Item visuals (render-only; sim ignores these) ──
   // Visual half-extent of an item at mass=0. Decoupled from `itemRadius`
   // (sim/pickup) so visuals can be tuned without changing gameplay hitboxes.
@@ -101,6 +107,10 @@ export const gameConfig = {
   // Base item color (yellowish-green). Single color across all masses for
   // now — size alone distinguishes weight classes visually.
   itemColor: '#ccff33',
+  // Color for an item during the "dropped" phase of its lifecycle (after
+  // the initial arc + settling, until respawn). Red = "unstable, will
+  // teleport away soon" — player reads at a glance.
+  itemDroppedColor: '#ff3333',
 
   // ───── Player (force-based movement model — see GAME_STRUCTURE §9) ─────
   // Empty-handed mass. Gets summed with carried item masses outside home zone.
