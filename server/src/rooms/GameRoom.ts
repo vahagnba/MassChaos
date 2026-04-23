@@ -263,13 +263,20 @@ export class GameRoom extends Room<GameState> {
   private update(dtMs: number) {
     const dt = dtMs / 1000;
 
+    // Carry pipeline runs BEFORE torque compute so this tick's torque sees
+    // the updated mass distribution (items the player just touched are now
+    // the player's mass, not floor mass).
+    this.processPickups();
+    this.syncCarriedItemPositions();
+    this.recomputePlayerMasses();
+
     // Build the torque-contributor list from every player and every idle
     // item on the floor. Home-zone bodies are filtered out inside
     // ArenaSim, so we don't pre-filter here.
     //   - Players: always contribute their totalMass (base + carried).
     //   - Items: only `idle` items contribute directly. `carried` items
-    //     are already baked into the carrier's totalMass (Day 5 pickup
-    //     step), and `delivered`/`falling` items are off the board.
+    //     are already baked into the carrier's totalMass (via recompute
+    //     above), and `delivered`/`falling` items are off the board.
     // Small N (≤ 6 players + ≤ 30 items), fine for per-tick GC.
     const bodies: ArenaBody[] = [];
     this.state.players.forEach((p) => {
@@ -293,5 +300,52 @@ export class GameRoom extends Room<GameState> {
     a.angularVelY = this.arenaSim.angularVelocity.y;
     a.totalTorqueX = this.arenaSim.totalTorque.x;
     a.totalTorqueY = this.arenaSim.totalTorque.y;
+  }
+
+  /** Auto-pickup: any idle item within pickupRange of any player becomes
+   *  carried by that player. First-come-first-served if two players are in
+   *  range simultaneously — players.forEach is insertion-ordered, so the
+   *  earlier joiner wins the race on the same tick. */
+  private processPickups(): void {
+    const range2 = gameConfig.pickupRange * gameConfig.pickupRange;
+    this.state.players.forEach((player) => {
+      this.state.items.forEach((item) => {
+        if (item.state !== 'idle') return;
+        const dx = item.x - player.x;
+        const dz = item.z - player.z;
+        if (dx * dx + dz * dz <= range2) {
+          item.state = 'carried';
+          item.carrierId = player.id;
+        }
+      });
+    });
+  }
+
+  /** Keep carried items' positions glued to their carrier. When drop lands
+   *  (next step), we'll just flip state='idle' and the item is already at
+   *  the right world position — no separate "drop at player foot" logic. */
+  private syncCarriedItemPositions(): void {
+    this.state.items.forEach((item) => {
+      if (item.state !== 'carried') return;
+      const carrier = this.state.players.get(item.carrierId);
+      if (!carrier) return; // carrier disconnected — drop handling later
+      item.x = carrier.x;
+      item.z = carrier.z;
+    });
+  }
+
+  /** Reset every player's totalMass to baseMass, then add the mass of each
+   *  item they're carrying. Runs every tick — cheap (O(players + items))
+   *  and avoids bookkeeping drift from incremental updates. */
+  private recomputePlayerMasses(): void {
+    this.state.players.forEach((player) => {
+      player.totalMass = gameConfig.playerBaseMass;
+    });
+    this.state.items.forEach((item) => {
+      if (item.state !== 'carried') return;
+      const carrier = this.state.players.get(item.carrierId);
+      if (!carrier) return;
+      carrier.totalMass += item.mass;
+    });
   }
 }

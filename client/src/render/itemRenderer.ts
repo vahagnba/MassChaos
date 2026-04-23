@@ -56,14 +56,19 @@ export class ItemRenderer {
     items.onRemove((_item, key) => this.handleRemove(key));
   }
 
-  /** Per-frame position sync. Cheap: read (x, z) from state, set mesh. */
+  /** Per-frame position + visibility sync. Cheap: read state, set mesh.
+   *  Visibility rule: only 'idle' items render. Carried items are hidden
+   *  (the carrier absorbs them visually and mass-wise); 'delivered' and
+   *  'falling' states will also be invisible until their own visuals land. */
   update(): void {
     if (!this.room?.state?.items) return;
     this.room.state.items.forEach((item, key) => {
       const handles = this.meshes.get(key);
       if (!handles) return;
-      handles.group.position.x = (item as NetworkItemLike).x ?? 0;
-      handles.group.position.z = (item as NetworkItemLike).z ?? 0;
+      const it = item as NetworkItemLike;
+      handles.group.position.x = it.x ?? 0;
+      handles.group.position.z = it.z ?? 0;
+      handles.group.visible = (it.state ?? 'idle') === 'idle';
     });
   }
 
@@ -105,10 +110,11 @@ export class ItemRenderer {
   }
 }
 
-/** Minimal shape we read off a NetworkItem via `?? 0` — matches
+/** Minimal shape we read off a NetworkItem via `?? <fallback>` — matches
  *  shared/types NetworkItem but scoped to what the renderer actually needs. */
 interface NetworkItemLike {
   x: number;
   z: number;
   mass: number;
+  state: string;
 }

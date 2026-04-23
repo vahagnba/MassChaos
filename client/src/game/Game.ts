@@ -158,11 +158,18 @@ export class Game {
     // 1) Sample raw keyboard input (W/S on y-axis, A/D on x-axis).
     const input = getInputVector();
 
-    // 1a) Day 4 tuning knob: mass can be overridden at runtime via digit keys
-    //     (see debugFlags). On Day 5+ this is replaced by the carried-items
-    //     sum; for now it lets us feel heavy-player grip loss without shipping
-    //     pickup/drop yet.
-    this.playerState.mass = debugFlags.debugMass;
+    // 1a) Mass source: server is authoritative (baseMass + sum of carried
+    //     item masses, updated in GameRoom.recomputePlayerMasses each tick).
+    //     The debug digit-key override stays as an escape hatch for tuning
+    //     — if the user has nudged debugMass away from playerBaseMass via
+    //     the 1–9 keys, honor that. Press 0 to release back to server mass.
+    let serverMass: number = gameConfig.playerBaseMass;
+    if (this.room?.state?.players) {
+      const me = this.room.state.players.get(this.room.sessionId);
+      if (me) serverMass = me.totalMass ?? gameConfig.playerBaseMass;
+    }
+    const debugOverride = debugFlags.debugMass !== gameConfig.playerBaseMass;
+    this.playerState.mass = debugOverride ? debugFlags.debugMass : serverMass;
 
     // 2) Pick the rotation angle to apply to input before integration.
     //    - Camera-relative (default): rotate by -cameraYaw so W always goes
@@ -342,6 +349,20 @@ export class Game {
       : 0;
     const fDownMag = this.playerState.mass * gameConfig.slopeGravity * slopeMag;
 
+    // Carried-items diagnostics: count + summed mass of items whose
+    // carrierId matches our sessionId. O(items), items ≤ 30 → cheap.
+    let carriedCount = 0;
+    let carriedMass = 0;
+    if (stateReady) {
+      const mySid = this.room!.sessionId;
+      this.room!.state.items.forEach((it) => {
+        if (it.carrierId === mySid && it.state === 'carried') {
+          carriedCount++;
+          carriedMass += it.mass ?? 0;
+        }
+      });
+    }
+
     updateDebugOverlay({
       input: `(${input.x.toFixed(2)}, ${input.y.toFixed(2)})`,
       pos: `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`,
@@ -357,6 +378,7 @@ export class Game {
       '|torque|': torqueMag.toFixed(2),
       sliding: this.playerState.isSliding ? 'YES' : 'no',
       mass: this.playerState.mass.toFixed(1),
+      carried: `${carriedCount} (${carriedMass.toFixed(1)}kg)`,
       '|F_input|': fInputMag.toFixed(2),
       '|F_down|': fDownMag.toFixed(2),
     });
