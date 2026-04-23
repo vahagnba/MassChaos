@@ -26,7 +26,15 @@
 import * as THREE from 'three';
 import type { Room } from 'colyseus.js';
 import type { NetworkState } from 'shared/types';
+import { gameConfig } from '../config/gameConfig';
 import { createItemMesh, type ItemMeshHandles } from './itemMesh';
+
+// Pulse rate for dropped-item cooldown glow. 2Hz (two full pulses per
+// second) matches the default 1s cooldown = two clear "not yet" beats.
+const COOLDOWN_PULSE_HZ = 2;
+// Emissive intensity range while pulsing. Dims to 30% at the trough, full
+// strength at the crest — enough contrast to read as blinking.
+const COOLDOWN_EMISSIVE_MIN = 0.3;
 
 export class ItemRenderer {
   /** Parent group meshes are added to. Typically the arena's tilting group. */
@@ -56,12 +64,21 @@ export class ItemRenderer {
     items.onRemove((_item, key) => this.handleRemove(key));
   }
 
-  /** Per-frame position + visibility sync. Cheap: read state, set mesh.
-   *  Visibility rule: only 'idle' items render. Carried items are hidden
-   *  (the carrier absorbs them visually and mass-wise); 'delivered' and
-   *  'falling' states will also be invisible until their own visuals land. */
+  /** Per-frame position + visibility + cooldown-pulse sync.
+   *  - Only 'idle' items render; carried/delivered/falling are hidden.
+   *  - Items with cooldownTicks > 0 (just dropped, un-pickupable for the
+   *    next ~1s) get a sine-pulsed emissive intensity so the player can
+   *    read "not takeable yet" at a glance. */
   update(): void {
     if (!this.room?.state?.items) return;
+    // performance.now() / 1000 is a stable client-local time in seconds;
+    // sampled once per frame so every pulsing item animates in phase.
+    const t = performance.now() / 1000;
+    const pulse01 = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * COOLDOWN_PULSE_HZ);
+    const pulsed =
+      gameConfig.itemEmissiveIntensity *
+      (COOLDOWN_EMISSIVE_MIN + (1 - COOLDOWN_EMISSIVE_MIN) * pulse01);
+
     this.room.state.items.forEach((item, key) => {
       const handles = this.meshes.get(key);
       if (!handles) return;
@@ -69,6 +86,13 @@ export class ItemRenderer {
       handles.group.position.x = it.x ?? 0;
       handles.group.position.z = it.z ?? 0;
       handles.group.visible = (it.state ?? 'idle') === 'idle';
+
+      const mat = handles.body.material as THREE.MeshStandardMaterial;
+      if ((it.cooldownTicks ?? 0) > 0) {
+        mat.emissiveIntensity = pulsed;
+      } else {
+        mat.emissiveIntensity = gameConfig.itemEmissiveIntensity;
+      }
     });
   }
 
@@ -117,4 +141,5 @@ interface NetworkItemLike {
   z: number;
   mass: number;
   state: string;
+  cooldownTicks: number;
 }

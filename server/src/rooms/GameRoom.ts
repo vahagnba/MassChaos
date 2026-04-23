@@ -75,6 +75,11 @@ class ItemSchema extends Schema {
   zoneIndex: number = 0;
   state: string = 'idle';
   carrierId: string = '';
+  /** Post-drop pickup cooldown, counted in server ticks. Set on drop,
+   *  decremented each tick until 0. While > 0, processPickups skips this
+   *  item and the client renders it with a pulsing glow to show "not
+   *  takeable yet". uint8 caps at 255 ticks (~12.7s at 20Hz) — plenty. */
+  cooldownTicks: number = 0;
 }
 defineTypes(ItemSchema, {
   id: 'string',
@@ -85,6 +90,7 @@ defineTypes(ItemSchema, {
   zoneIndex: 'uint8',
   state: 'string',
   carrierId: 'string',
+  cooldownTicks: 'uint8',
 });
 
 /** Replicated arena tilt state.
@@ -181,6 +187,31 @@ export class GameRoom extends Room<GameState> {
       }
     });
 
+    // Day 5 drop: client presses Q → sends 'drop'. We flip every item the
+    // sender is carrying back to 'idle'. Position is already sync'd to the
+    // carrier each tick by syncCarriedItemPositions, so the items appear
+    // exactly at the player's current feet with no extra math.
+    // No-op if sender holds nothing, or presses Q while in home (auto-
+    // delivery has already fired on prior ticks; nothing carried remains).
+    this.onMessage('drop', (client) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
+      // Convert ms cooldown → ticks once per drop (not per item).
+      const cooldown = Math.ceil(
+        (gameConfig.dropCooldownMs * gameConfig.serverTickRate) / 1000,
+      );
+      this.state.items.forEach((item) => {
+        if (item.state === 'carried' && item.carrierId === client.sessionId) {
+          item.state = 'idle';
+          item.carrierId = '';
+          // Un-pickupable for `cooldown` ticks so the player can walk
+          // away without instantly re-grabbing; the client pulses the
+          // glow during this window to signal "not yet".
+          item.cooldownTicks = cooldown;
+        }
+      });
+    });
+
     // Drive the simulation at gameConfig.serverTickRate (default 20Hz).
     // `dt` is milliseconds since last tick.
     this.setSimulationInterval((dt) => this.update(dt), 1000 / gameConfig.serverTickRate);
@@ -266,8 +297,17 @@ export class GameRoom extends Room<GameState> {
     // Carry pipeline runs BEFORE torque compute so this tick's torque sees
     // the updated mass distribution (items the player just touched are now
     // the player's mass, not floor mass).
+    //   Order matters: cooldowns tick down first (so an item that was
+    //   dropped exactly N ticks ago becomes takeable this frame, not next),
+    //   pickups then, then drag item positions to their carriers, then
+    //   deliver any carried item whose carrier has entered home, finally
+    //   recompute masses. If recompute ran before delivery, a just-
+    //   delivered item would still count in its carrier's mass for this
+    //   tick's torque.
+    this.processCooldowns();
     this.processPickups();
     this.syncCarriedItemPositions();
+    this.processDeliveries();
     this.recomputePlayerMasses();
 
     // Build the torque-contributor list from every player and every idle
@@ -302,15 +342,28 @@ export class GameRoom extends Room<GameState> {
     a.totalTorqueY = this.arenaSim.totalTorque.y;
   }
 
+  /** Decrement the post-drop cooldown on every item that has one. Runs
+   *  first in the tick so an item whose cooldown reaches 0 this frame is
+   *  immediately eligible for pickup — avoids a "dead tick" of visual
+   *  steadiness before takeability. */
+  private processCooldowns(): void {
+    this.state.items.forEach((item) => {
+      if (item.cooldownTicks > 0) item.cooldownTicks -= 1;
+    });
+  }
+
   /** Auto-pickup: any idle item within pickupRange of any player becomes
-   *  carried by that player. First-come-first-served if two players are in
-   *  range simultaneously — players.forEach is insertion-ordered, so the
-   *  earlier joiner wins the race on the same tick. */
+   *  carried by that player. Items with cooldownTicks > 0 (just dropped)
+   *  are skipped — the owner gets a window to walk away before re-grab.
+   *  First-come-first-served if two players are in range simultaneously —
+   *  players.forEach is insertion-ordered, so the earlier joiner wins the
+   *  race on the same tick. */
   private processPickups(): void {
     const range2 = gameConfig.pickupRange * gameConfig.pickupRange;
     this.state.players.forEach((player) => {
       this.state.items.forEach((item) => {
         if (item.state !== 'idle') return;
+        if (item.cooldownTicks > 0) return;
         const dx = item.x - player.x;
         const dz = item.z - player.z;
         if (dx * dx + dz * dz <= range2) {
@@ -331,6 +384,28 @@ export class GameRoom extends Room<GameState> {
       if (!carrier) return; // carrier disconnected — drop handling later
       item.x = carrier.x;
       item.z = carrier.z;
+    });
+  }
+
+  /** Auto-delivery: any carried item whose carrier is fully inside the
+   *  home radius becomes 'delivered' and adds its mass to the carrier's
+   *  score. Since carried items are position-sync'd to their carrier, we
+   *  check the carrier's distance from center — not the item's — and save
+   *  one hypot per item. Threshold is strict-less-than homeRadius so you
+   *  must commit to crossing the ring; float noise on the boundary won't
+   *  trigger spurious deliveries. */
+  private processDeliveries(): void {
+    const home2 = gameConfig.homeRadius * gameConfig.homeRadius;
+    this.state.items.forEach((item) => {
+      if (item.state !== 'carried') return;
+      const carrier = this.state.players.get(item.carrierId);
+      if (!carrier) return;
+      const dist2 = carrier.x * carrier.x + carrier.z * carrier.z;
+      if (dist2 < home2) {
+        item.state = 'delivered';
+        item.carrierId = '';
+        carrier.score += item.mass;
+      }
     });
   }
 

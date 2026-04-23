@@ -125,6 +125,16 @@ export class Game {
     // Item renderer manages the lifecycle of item meshes from state.items.
     // Meshes parent under arenaGroup so they tilt with the arena.
     this.itemRenderer = new ItemRenderer(this.arenaGroup);
+
+    // Q → drop all carried items. Server-authoritative: we just send the
+    // intent, the server does the state mutation (items back to 'idle' at
+    // the player's current position). No-op while in home because auto-
+    // delivery will have already emptied our carry list before Q can fire.
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyQ') {
+        this.room?.send('drop');
+      }
+    });
   }
 
   start(): void {
@@ -353,6 +363,7 @@ export class Game {
     // carrierId matches our sessionId. O(items), items ≤ 30 → cheap.
     let carriedCount = 0;
     let carriedMass = 0;
+    let score = 0;
     if (stateReady) {
       const mySid = this.room!.sessionId;
       this.room!.state.items.forEach((it) => {
@@ -361,6 +372,8 @@ export class Game {
           carriedMass += it.mass ?? 0;
         }
       });
+      const me = this.room!.state.players.get(mySid);
+      if (me) score = me.score ?? 0;
     }
 
     updateDebugOverlay({
@@ -379,6 +392,7 @@ export class Game {
       sliding: this.playerState.isSliding ? 'YES' : 'no',
       mass: this.playerState.mass.toFixed(1),
       carried: `${carriedCount} (${carriedMass.toFixed(1)}kg)`,
+      score: score.toFixed(1),
       '|F_input|': fInputMag.toFixed(2),
       '|F_down|': fDownMag.toFixed(2),
     });

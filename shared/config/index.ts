@@ -48,6 +48,11 @@ export const gameConfig = {
   itemRadius: 0.4,
   // How close a player must be to an item to pick it up.
   pickupRange: 1.2,
+  // After a player drops items (Q), they're un-pickupable for this long so
+  // the player doesn't instantly re-grab what they just ditched. Long
+  // enough to walk out of pickupRange; short enough that it doesn't feel
+  // punitive. Converted to ticks at serverTickRate and stored on ItemSchema.
+  dropCooldownMs: 1000,
   // ── Item visuals (render-only; sim ignores these) ──
   // Visual half-extent of an item at mass=0. Decoupled from `itemRadius`
   // (sim/pickup) so visuals can be tuned without changing gameplay hitboxes.
