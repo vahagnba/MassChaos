@@ -75,11 +75,19 @@ class ItemSchema extends Schema {
   zoneIndex: number = 0;
   state: string = 'idle';
   carrierId: string = '';
-  /** Post-drop pickup cooldown, counted in server ticks. Set on drop,
-   *  decremented each tick until 0. While > 0, processPickups skips this
-   *  item and the client renders it with a pulsing glow to show "not
-   *  takeable yet". uint8 caps at 255 ticks (~12.7s at 20Hz) — plenty. */
-  cooldownTicks: number = 0;
+  /** Drop-lifecycle countdown, in server ticks. 0 = normal idle.
+   *  Set to totalLifespanTicks on drop, decremented each tick, teleports
+   *  item back to spawnPosition when it hits 0. Client derives the phase
+   *  (arc / settling / red-steady / red-blink) from the remaining value,
+   *  so no extra phase field is needed on the wire. uint16 caps at 65535
+   *  ticks (~54m at 20Hz) — plenty of headroom vs the 6s default. */
+  respawnTicks: number = 0;
+  /** Original spawn position (item center, arena-plane coords). Replicated
+   *  so the client beam VFX can aim the green "coming home" beam at the
+   *  right spot, and so the respawn teleport is deterministic if the
+   *  server restarts mid-round (future). */
+  spawnX: number = 0;
+  spawnZ: number = 0;
 }
 defineTypes(ItemSchema, {
   id: 'string',
@@ -90,7 +98,9 @@ defineTypes(ItemSchema, {
   zoneIndex: 'uint8',
   state: 'string',
   carrierId: 'string',
-  cooldownTicks: 'uint8',
+  respawnTicks: 'uint16',
+  spawnX: 'float32',
+  spawnZ: 'float32',
 });
 
 /** Replicated arena tilt state.
@@ -187,29 +197,18 @@ export class GameRoom extends Room<GameState> {
       }
     });
 
-    // Day 5 drop: client presses Q → sends 'drop'. We flip every item the
-    // sender is carrying back to 'idle'. Position is already sync'd to the
-    // carrier each tick by syncCarriedItemPositions, so the items appear
-    // exactly at the player's current feet with no extra math.
+    // Drop: client presses Q → sends 'drop'. We scatter every item the
+    // sender is carrying into a disk around their current position, then
+    // arm each item's respawn countdown. After the countdown expires the
+    // item teleports to its original spawnPosition — so clustered drops
+    // can only bias the tilt for a bounded window, not forever.
+    //
     // No-op if sender holds nothing, or presses Q while in home (auto-
     // delivery has already fired on prior ticks; nothing carried remains).
     this.onMessage('drop', (client) => {
       const player = this.state.players.get(client.sessionId);
       if (!player) return;
-      // Convert ms cooldown → ticks once per drop (not per item).
-      const cooldown = Math.ceil(
-        (gameConfig.dropCooldownMs * gameConfig.serverTickRate) / 1000,
-      );
-      this.state.items.forEach((item) => {
-        if (item.state === 'carried' && item.carrierId === client.sessionId) {
-          item.state = 'idle';
-          item.carrierId = '';
-          // Un-pickupable for `cooldown` ticks so the player can walk
-          // away without instantly re-grabbing; the client pulses the
-          // glow during this window to signal "not yet".
-          item.cooldownTicks = cooldown;
-        }
-      });
+      this.dropPlayerItems(client.sessionId, player.x, player.z);
     });
 
     // Drive the simulation at gameConfig.serverTickRate (default 20Hz).
@@ -274,6 +273,11 @@ export class GameRoom extends Room<GameState> {
       s.zoneIndex = it.zoneIndex;
       s.state = it.state;
       s.carrierId = it.carrierPlayerId ?? '';
+      // Remember the balanced spawn point; auto-respawn after drop
+      // teleports the item back here. Also replicated so the client's
+      // green "coming home" beam knows where to aim.
+      s.spawnX = it.spawnPosition.x;
+      s.spawnZ = it.spawnPosition.y;
       this.state.items.set(it.id, s);
     }
     console.log(
@@ -297,14 +301,14 @@ export class GameRoom extends Room<GameState> {
     // Carry pipeline runs BEFORE torque compute so this tick's torque sees
     // the updated mass distribution (items the player just touched are now
     // the player's mass, not floor mass).
-    //   Order matters: cooldowns tick down first (so an item that was
-    //   dropped exactly N ticks ago becomes takeable this frame, not next),
+    //   Order matters: respawn countdowns first (so an item whose timer
+    //   hits 0 this frame teleports back before pickup considers it),
     //   pickups then, then drag item positions to their carriers, then
     //   deliver any carried item whose carrier has entered home, finally
     //   recompute masses. If recompute ran before delivery, a just-
     //   delivered item would still count in its carrier's mass for this
     //   tick's torque.
-    this.processCooldowns();
+    this.processRespawns();
     this.processPickups();
     this.syncCarriedItemPositions();
     this.processDeliveries();
@@ -342,36 +346,166 @@ export class GameRoom extends Room<GameState> {
     a.totalTorqueY = this.arenaSim.totalTorque.y;
   }
 
-  /** Decrement the post-drop cooldown on every item that has one. Runs
-   *  first in the tick so an item whose cooldown reaches 0 this frame is
-   *  immediately eligible for pickup — avoids a "dead tick" of visual
-   *  steadiness before takeability. */
-  private processCooldowns(): void {
+  /** Decrement respawnTicks on every item that has one. When an item's
+   *  countdown transitions 1→0 this frame, teleport it back to its
+   *  original spawn position — the core of the self-healing arena
+   *  balance. Runs first in the tick so a freshly-respawned item is
+   *  eligible for pickup this same frame (no "dead tick" of un-takeable
+   *  green). */
+  private processRespawns(): void {
     this.state.items.forEach((item) => {
-      if (item.cooldownTicks > 0) item.cooldownTicks -= 1;
+      if (item.respawnTicks <= 0) return;
+      item.respawnTicks -= 1;
+      if (item.respawnTicks === 0) {
+        item.x = item.spawnX;
+        item.z = item.spawnZ;
+      }
     });
   }
 
   /** Auto-pickup: any idle item within pickupRange of any player becomes
-   *  carried by that player. Items with cooldownTicks > 0 (just dropped)
-   *  are skipped — the owner gets a window to walk away before re-grab.
+   *  carried by that player. Items still in the "no-pickup window" of
+   *  their drop lifecycle (arc + settling) are skipped; see isInSettling.
    *  First-come-first-served if two players are in range simultaneously —
    *  players.forEach is insertion-ordered, so the earlier joiner wins the
    *  race on the same tick. */
   private processPickups(): void {
     const range2 = gameConfig.pickupRange * gameConfig.pickupRange;
+    const settlingTicks = this.getSettlingTicks();
+    const totalTicks = this.getTotalLifespanTicks();
     this.state.players.forEach((player) => {
       this.state.items.forEach((item) => {
         if (item.state !== 'idle') return;
-        if (item.cooldownTicks > 0) return;
+        // Un-pickupable during the first `settlingTicks` of the drop
+        // lifespan. After that window, anyone (including the dropper)
+        // can grab it until respawn.
+        if (item.respawnTicks > totalTicks - settlingTicks) return;
         const dx = item.x - player.x;
         const dz = item.z - player.z;
         if (dx * dx + dz * dz <= range2) {
           item.state = 'carried';
           item.carrierId = player.id;
+          // Canceling the respawn countdown — the item is back in play.
+          item.respawnTicks = 0;
         }
       });
     });
+  }
+
+  /** Scatter the carrier's items into a disk around (dropX, dropZ) and
+   *  arm each item's respawn countdown. Extracted from onMessage('drop')
+   *  so fall-off-edge handling (Day 6) can reuse the same logic with the
+   *  player's last on-arena position. */
+  private dropPlayerItems(carrierId: string, dropX: number, dropZ: number): void {
+    // Collect the items being dropped once — the scatter math needs the
+    // full batch to compute the zone area and to do batch-local overlap
+    // rejection.
+    const carried: ItemSchema[] = [];
+    this.state.items.forEach((item) => {
+      if (item.state === 'carried' && item.carrierId === carrierId) {
+        carried.push(item);
+      }
+    });
+    if (carried.length === 0) return;
+
+    // Clamp drop center to a safe interior radius before scatter. Player
+    // can be past the arena edge momentarily (float noise, slide overshoot,
+    // or net lag between client/server positions) — without this, the
+    // scatter disk would sit mostly off-arena and rejection sampling
+    // would have nothing to land on. Leave enough margin for the largest
+    // visual item so even a single-item drop at the edge stays on.
+    const maxVs =
+      gameConfig.itemVisualBaseSize +
+      Math.max(...gameConfig.itemMasses) * gameConfig.itemVisualMassFactor;
+    const safeCenterR = gameConfig.arenaRadius - maxVs;
+    const centerDist = Math.hypot(dropX, dropZ);
+    if (centerDist > safeCenterR && centerDist > 1e-6) {
+      const s = safeCenterR / centerDist;
+      dropX *= s;
+      dropZ *= s;
+    }
+
+    // Total footprint as disks: A = π × visualSize². Visual size is
+    // derived from the same config as the renderer so server and client
+    // agree on "how big this item is."
+    let totalArea = 0;
+    for (const it of carried) {
+      const vs = gameConfig.itemVisualBaseSize + it.mass * gameConfig.itemVisualMassFactor;
+      totalArea += Math.PI * vs * vs;
+    }
+    const zoneRadius = Math.sqrt(
+      (gameConfig.dropScatterAreaFactor * totalArea) / Math.PI,
+    );
+
+    // Rejection sampling: each item picks a uniform-in-disk position; we
+    // reject if it lands outside the arena or too close to an item we've
+    // already placed in THIS drop batch. 10 attempts is plenty for N ≤ 5.
+    const placed: { x: number; z: number; r: number }[] = [];
+    const totalTicks = this.getTotalLifespanTicks();
+    const arenaMargin = gameConfig.arenaRadius; // items can land anywhere on the disk
+    for (const it of carried) {
+      const vs = gameConfig.itemVisualBaseSize + it.mass * gameConfig.itemVisualMassFactor;
+      let accepted = false;
+      let fallbackX = dropX;
+      let fallbackZ = dropZ;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const theta = Math.random() * Math.PI * 2;
+        // Uniform-in-disk: r = R · √u for u ∈ [0,1).
+        const r = zoneRadius * Math.sqrt(Math.random());
+        const x = dropX + Math.cos(theta) * r;
+        const z = dropZ + Math.sin(theta) * r;
+        fallbackX = x;
+        fallbackZ = z;
+        // Stay on the playable arena disk.
+        if (Math.hypot(x, z) + vs > arenaMargin) continue;
+        // Batch-local overlap check: pairwise distance vs sum of radii.
+        let overlap = false;
+        for (const p of placed) {
+          if (Math.hypot(x - p.x, z - p.z) < vs + p.r) {
+            overlap = true;
+            break;
+          }
+        }
+        if (overlap) continue;
+        it.x = x;
+        it.z = z;
+        placed.push({ x, z, r: vs });
+        accepted = true;
+        break;
+      }
+      // Rare: all attempts failed (e.g. dropping at the very edge). Use
+      // the last candidate — may visually overlap briefly; respawn will
+      // clean it up in a few seconds.
+      if (!accepted) {
+        it.x = fallbackX;
+        it.z = fallbackZ;
+        placed.push({ x: fallbackX, z: fallbackZ, r: vs });
+      }
+      // Flip state and arm countdown. `state` stays 'idle' (single-state
+      // item lifecycle; the client reads respawnTicks to derive phase).
+      it.state = 'idle';
+      it.carrierId = '';
+      it.respawnTicks = totalTicks;
+    }
+  }
+
+  /** Ticks across arc + settling — the "no-pickup" window. */
+  private getSettlingTicks(): number {
+    return Math.ceil(
+      ((gameConfig.dropArcMs + gameConfig.dropSettlingBlinkMs) *
+        gameConfig.serverTickRate) /
+        1000,
+    );
+  }
+
+  /** Ticks from drop to auto-respawn (full lifecycle). */
+  private getTotalLifespanTicks(): number {
+    const totalMs =
+      gameConfig.dropArcMs +
+      gameConfig.dropSettlingBlinkMs +
+      gameConfig.dropRedSteadyMs +
+      gameConfig.dropBlinkMs;
+    return Math.ceil((totalMs * gameConfig.serverTickRate) / 1000);
   }
 
   /** Keep carried items' positions glued to their carrier. When drop lands

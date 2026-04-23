@@ -88,7 +88,11 @@ export class ItemRenderer {
       handles.group.visible = (it.state ?? 'idle') === 'idle';
 
       const mat = handles.body.material as THREE.MeshStandardMaterial;
-      if ((it.cooldownTicks ?? 0) > 0) {
+      // Part A placeholder: pulse during the entire drop lifecycle so we
+      // can see scatter + respawn working. Part C replaces this with the
+      // proper 4-phase color/blink state machine (green→red, settling vs
+      // red-steady vs red-blink).
+      if ((it.respawnTicks ?? 0) > 0) {
         mat.emissiveIntensity = pulsed;
       } else {
         mat.emissiveIntensity = gameConfig.itemEmissiveIntensity;
@@ -141,5 +145,5 @@ interface NetworkItemLike {
   z: number;
   mass: number;
   state: string;
-  cooldownTicks: number;
+  respawnTicks: number;
 }

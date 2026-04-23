@@ -137,8 +137,10 @@ export interface NetworkArena {
 /** Replicated per-item fields. Mirrors ItemSchema in GameRoom.
  *  `state` is a plain string: 'idle' | 'carried' | 'delivered' | 'falling'.
  *  `carrierId` is '' when not held (Colyseus can't carry null in a string).
- *  `cooldownTicks` > 0 means the item was just dropped and is temporarily
- *  un-pickupable; client uses it to pulse the glow. */
+ *  `respawnTicks` > 0 means the item is in its drop lifecycle — counting
+ *  down to auto-teleport back to (spawnX, spawnZ). Client derives the
+ *  4-phase visual state (arc / settling blink / red steady / red blink)
+ *  from the remaining value. */
 export interface NetworkItem {
   id: string;
   x: number;
@@ -148,7 +150,9 @@ export interface NetworkItem {
   zoneIndex: number;
   state: string;
   carrierId: string;
-  cooldownTicks: number;
+  respawnTicks: number;
+  spawnX: number;
+  spawnZ: number;
 }
 
 /** Top-level replicated room state. `players` is a Map keyed by sessionId.

@@ -41,18 +41,49 @@ export const gameConfig = {
   // ───── Items ─────
   // Mass classes spawned per round. Length N defines the N spawn zones
   // (see SCAFFOLD_SPEC §10). Items-per-class equals player count.
-  itemMasses: [1, 2, 3, 4, 5],
+  // Testing values halved from [1,2,3,4,5] so solo testing doesn't
+  // overwhelm the force model. Restore for production tuning.
+  itemMasses: [0.5, 1, 1.5, 2, 2.5],
   // Visual + pickup radius for every item (flat; Day 5 rendering can scale
   // visually with mass later). Used by ItemSpawner to populate ItemState
   // and by future collision/pickup checks so sim/render agree on size.
   itemRadius: 0.4,
   // How close a player must be to an item to pick it up.
   pickupRange: 1.2,
-  // After a player drops items (Q), they're un-pickupable for this long so
-  // the player doesn't instantly re-grab what they just ditched. Long
-  // enough to walk out of pickupRange; short enough that it doesn't feel
-  // punitive. Converted to ticks at serverTickRate and stored on ItemSchema.
-  dropCooldownMs: 1000,
+  // ── Drop / scatter / respawn lifecycle ─────────────────────────────
+  // When a player presses Q (or falls), their carried items scatter into
+  // a disk around the drop position and enter a 4-phase lifecycle ending
+  // in auto-respawn at each item's original spawn position. This keeps
+  // arena balance self-healing — a dropped cluster can't permanently bias
+  // the tilt.
+  //
+  // Scatter: zone disk area = dropScatterAreaFactor × Σ(item footprint).
+  // Footprint uses disk approximation: π × visualSize². k=4 gives ~2×
+  // padding per side so items don't visually overlap on normal drops.
+  dropScatterAreaFactor: 4,
+  // Phase durations (ms). The sum is the total time from drop → respawn.
+  // Pickup is blocked during Arc + SettlingBlink (the "no one grabs it"
+  // window), then opens during RedSteady + RedBlink before the teleport.
+  //   Arc         — visual in-flight animation from player pos → target
+  //   SettlingBlink — on-ground, green-pulsing, still un-pickupable
+  //   RedSteady   — red body + a sky-light flash that fades gradually
+  //   RedBlink    — red pulsing; countdown to despawn is urgent
+  dropArcMs: 400,
+  dropSettlingBlinkMs: 600,
+  dropRedSteadyMs: 2000,
+  dropBlinkMs: 3000,
+  // Arc visual peak (world units). Purely cosmetic — affects the Y of the
+  // in-flight parabola, not the final landing XZ.
+  dropArcHeight: 0.8,
+  // Sky-light flash at the start of RedSteady: a translucent red cylinder
+  // rising from the item's footprint, fading out over this duration.
+  dropSkyLightMs: 1000,
+  dropSkyLightHeight: 4.0,
+  // Respawn beams at the moment of teleport: red beam UP at the despawn
+  // position, green beam DOWN at the spawn position. Both fade over this
+  // duration, parented under arenaGroup so they tilt with the arena.
+  dropBeamMs: 500,
+  dropBeamHeight: 6.0,
   // ── Item visuals (render-only; sim ignores these) ──
   // Visual half-extent of an item at mass=0. Decoupled from `itemRadius`
   // (sim/pickup) so visuals can be tuned without changing gameplay hitboxes.
