@@ -323,27 +323,59 @@ for each weight class W (index 0..N-1):
   zoneInnerRadius = homeRadius + (arenaRadius - homeRadius) * (W / N)
   zoneOuterRadius = homeRadius + (arenaRadius - homeRadius) * ((W + 1) / N)
   zoneRadius = midpoint of inner and outer  // items placed at this radius
-  itemCount = playerCount  // one item per player per weight class
+  itemCount = playerCount                   // N_items per class
 
-  Step 1 — place one item at a random angle θ₀ in this zone
-  Step 2 — place a counterpart item at θ₀ + 180° (exactly opposite) at the same radius
-            → these two cancel each other's torque exactly
-  Step 3 — if itemCount > 2, place remaining items in symmetric opposing pairs
-            → pick random θ, place item + item at θ+180°
-  Step 4 — if itemCount is odd, place the final item at a random angle,
-            then find and adjust the closest existing item's angle to rebalance
-            (a single extra item at any radius is acceptable as approximate balance)
+  Step 1 — pick a fresh random base angle β for this zone (different β
+           per zone prevents different-mass items lining up radially)
+  Step 2 — for k = 0..itemCount-1, place an item at angle β + k·(2π/itemCount)
+           at `zoneRadius`, all with mass itemMasses[W]
 ```
+
+### Why this balances (roots-of-unity identity)
+For N items at equal angular spacing and identical radius + mass, the sum
+Σ (cos θₖ, sin θₖ) = 0 for any N ≥ 2. Torque = mass × radius × Σ(cos, sin) = 0.
+Per-zone balance is mathematically exact, not approximate, for every
+supported player count (2–6). No special case for odd counts.
 
 ### Result
 Every zone is independently torque-balanced.
 Therefore the full arena starts balanced.
-Random angles make each round feel different.
+Random per-zone β makes each round feel different without breaking balance.
+
+### Future: obstacle-aware β selection
+Once obstacles (planned as fall-through holes, see §10a) land, β is chosen
+by rejection sampling: pick random β, reject if any of the N resulting
+slots overlap a hole, retry. Hole layouts with rotational symmetry
+compatible with N are guaranteed solvable; layouts that aren't may
+require relaxing to approximate balance.
 
 ### Design note
 This algorithm is implemented in `ItemSpawner.ts`.
 It must be run by the server at round start, not the client.
 The server broadcasts final item positions to all clients.
+
+---
+
+## 10a. Obstacles (planned, post-MVP)
+
+Obstacles are planned as a future feature, not in the 12-day MVP plan.
+
+### Key design rule: obstacles are holes, not walls
+Obstacles the player encounters on the arena are **holes** — a sliding
+player passes over them and falls through (→ respawn). This preserves the
+"slide toward the edge" mechanic. Walls would introduce a platformer
+stopping layer that fights the tilt identity.
+
+### Placement rule: random but symmetric
+Each round, obstacle layout is randomized but must be **symmetric** so no
+player starts with a positional advantage. Exact symmetry mode (bilateral,
+rotational, etc.) is TBD at implementation time.
+
+### Interaction with ItemSpawner
+β selection (see §10) must reject β values where any of the N resulting
+item slots would land inside a hole. Keep the spawner's β-per-zone
+interface open so a hole-check predicate can slot in without restructuring
+the algorithm.
 
 ---
 

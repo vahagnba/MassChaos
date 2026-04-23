@@ -28,6 +28,7 @@ import { OrbitCamera } from '../render/OrbitCamera';
 import { addLights } from '../render/lights';
 import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
 import { Trail } from '../render/trail';
+import { ItemRenderer } from '../render/itemRenderer';
 import { updateDebugOverlay } from '../debug/debugOverlay';
 import { debugFlags } from '../debug/debugFlags';
 import { PlayerVectorsDebug } from '../debug/playerVectors';
@@ -47,6 +48,7 @@ export class Game {
   private orbitCamera: OrbitCamera;
   private playerMesh: PlayerMeshHandles;
   private trail: Trail;
+  private itemRenderer: ItemRenderer;
   private vectorsDebug: PlayerVectorsDebug;
   private arenaDebug: ArenaVectorsDebug;
   private clock = new THREE.Clock();
@@ -119,6 +121,10 @@ export class Game {
     // frame, which is easier to read.
     this.arenaDebug = new ArenaVectorsDebug();
     this.scene.add(this.arenaDebug.group);
+
+    // Item renderer manages the lifecycle of item meshes from state.items.
+    // Meshes parent under arenaGroup so they tilt with the arena.
+    this.itemRenderer = new ItemRenderer(this.arenaGroup);
   }
 
   start(): void {
@@ -131,6 +137,11 @@ export class Game {
    *  handle resolves. */
   attachRoom(room: Room<NetworkState>): void {
     this.room = room;
+    // Hook item add/remove listeners on the room's state.items MapSchema.
+    // Safe to call now even if the initial snapshot hasn't arrived yet —
+    // the onAdd handler fires retroactively for entries present at
+    // attach time as well as future additions.
+    this.itemRenderer.attachRoom(room);
   }
 
   private loop = (): void => {
@@ -251,6 +262,11 @@ export class Game {
     if (stateReady) {
       this.arenaDebug.update(this.room!.state.arena, this.room!.state.players);
     }
+
+    // Sync item mesh positions from server state. No-op if no room yet.
+    // Meshes themselves are created/destroyed via onAdd/onRemove wired in
+    // attachRoom — this call is just per-frame position tracking.
+    this.itemRenderer.update();
 
     // 5c) Network send. Day 3 stopgap: push local position to server at the
     //     server tick rate. Day 4 will replace this with input + reconcile.

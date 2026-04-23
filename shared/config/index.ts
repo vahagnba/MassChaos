@@ -42,8 +42,29 @@ export const gameConfig = {
   // Mass classes spawned per round. Length N defines the N spawn zones
   // (see SCAFFOLD_SPEC §10). Items-per-class equals player count.
   itemMasses: [1, 2, 3, 4, 5],
+  // Visual + pickup radius for every item (flat; Day 5 rendering can scale
+  // visually with mass later). Used by ItemSpawner to populate ItemState
+  // and by future collision/pickup checks so sim/render agree on size.
+  itemRadius: 0.4,
   // How close a player must be to an item to pick it up.
   pickupRange: 1.2,
+  // ── Item visuals (render-only; sim ignores these) ──
+  // Visual half-extent of an item at mass=0. Decoupled from `itemRadius`
+  // (sim/pickup) so visuals can be tuned without changing gameplay hitboxes.
+  itemVisualBaseSize: 0.3,
+  // Extra visual size added per kg. Final mesh size = base + mass × factor.
+  // With masses [1..5] and defaults 0.3 / 0.08 → sizes 0.38 .. 0.70.
+  itemVisualMassFactor: 0.08,
+  // How high above the item the floating mass number sits (world units).
+  itemLabelHeight: 1.2,
+  // Sprite scale for the mass label. Sprite is camera-facing so this is
+  // world-space diameter; tweak with camera distance.
+  itemLabelSize: 0.5,
+  // Glow intensity for item meshes. Higher = brighter neon cores.
+  itemEmissiveIntensity: 1.0,
+  // Base item color (yellowish-green). Single color across all masses for
+  // now — size alone distinguishes weight classes visually.
+  itemColor: '#ccff33',
 
   // ───── Player (force-based movement model — see GAME_STRUCTURE §9) ─────
   // Empty-handed mass. Gets summed with carried item masses outside home zone.

@@ -28,6 +28,7 @@ import { Room, Client } from 'colyseus';
 import { Schema, defineTypes, MapSchema } from '@colyseus/schema';
 import { gameConfig } from 'shared/config';
 import { updateArenaTilt, createArenaState, type ArenaBody } from '../sim/arena/ArenaSim';
+import { spawnItems } from '../sim/items/ItemSpawner';
 import type { ArenaState } from 'shared/types';
 
 // ───────────────────────── Schema definitions ─────────────────────────
@@ -60,6 +61,32 @@ defineTypes(PlayerSchema, {
   totalMass: 'float32',
 });
 
+/** Replicated per-item slice.
+ *  `state` is a plain string for wire format: 'idle' | 'carried' | 'delivered' | 'falling'.
+ *  `carrierId` is '' when the item is not held (MapSchema values can't be null).
+ *  `zoneIndex` records which spawn zone this item belongs to — useful for
+ *  debug overlays and later rebalancing logic on drop/deliver. */
+class ItemSchema extends Schema {
+  id: string = '';
+  x: number = 0;
+  z: number = 0;
+  mass: number = 0;
+  radius: number = 0;
+  zoneIndex: number = 0;
+  state: string = 'idle';
+  carrierId: string = '';
+}
+defineTypes(ItemSchema, {
+  id: 'string',
+  x: 'float32',
+  z: 'float32',
+  mass: 'float32',
+  radius: 'float32',
+  zoneIndex: 'uint8',
+  state: 'string',
+  carrierId: 'string',
+});
+
 /** Replicated arena tilt state.
  *  `tiltDirX`/`tiltDirY` is the downhill unit vector in arena-plane coords;
  *  `tiltAngleRad` is its magnitude.
@@ -90,11 +117,13 @@ defineTypes(ArenaSchema, {
  *  RoundState.phase from shared/types but as a plain string for wire format. */
 class GameState extends Schema {
   players = new MapSchema<PlayerSchema>();
+  items = new MapSchema<ItemSchema>();
   arena = new ArenaSchema();
   phase: string = 'waiting';
 }
 defineTypes(GameState, {
   players: { map: PlayerSchema },
+  items: { map: ItemSchema },
   arena: ArenaSchema,
   phase: 'string',
 });
@@ -172,6 +201,53 @@ export class GameRoom extends Room<GameState> {
     this.state.players.set(client.sessionId, player);
     this.playerCount++;
     console.log(`[GameRoom] Player joined: ${client.sessionId} (${this.playerCount} total)`);
+
+    // Day 5 stopgap: spawn items the moment the first player arrives, using
+    // whatever playerCount is at that moment. Later, this call moves to the
+    // countdown→playing phase transition (lobby flow) so items scale with
+    // the actual round roster. Keeping it behind startRound() means the
+    // migration is one-line: delete the onJoin call, add it at the
+    // transition.
+    if (this.playerCount === 1) {
+      this.startRound();
+    }
+  }
+
+  /** Clear the items map and repopulate via the balanced spawner.
+   *  Intended to be called once per round. Today triggered on first join;
+   *  later by the phase state machine (waiting → countdown → playing). */
+  private startRound() {
+    this.state.items.clear();
+    // Items-per-zone floor: the game ships with minPlayers=2, so in prod
+    // `playerCount >= 2` always and this Math.max is a no-op. The floor
+    // exists so a solo dev tester sees a balanced arena — 1 item per zone
+    // has no partner to cancel torque against (see SCAFFOLD_SPEC §10,
+    // roots-of-unity only zeros for N ≥ 2). When spawn moves to the
+    // countdown→playing transition (Day 6+), remove this floor — by then
+    // playerCount is the actual round roster and ≥ 2.
+    const itemsPerZone = Math.max(this.playerCount, 2);
+    const items = spawnItems({
+      itemsPerZone,
+      itemMasses: gameConfig.itemMasses,
+      arenaRadius: gameConfig.arenaRadius,
+      homeRadius: gameConfig.homeRadius,
+      itemRadius: gameConfig.itemRadius,
+    });
+    for (const it of items) {
+      const s = new ItemSchema();
+      s.id = it.id;
+      s.x = it.position.x;
+      s.z = it.position.y;
+      s.mass = it.mass;
+      s.radius = it.radius;
+      s.zoneIndex = it.zoneIndex;
+      s.state = it.state;
+      s.carrierId = it.carrierPlayerId ?? '';
+      this.state.items.set(it.id, s);
+    }
+    console.log(
+      `[GameRoom] startRound: spawned ${items.length} items across ${gameConfig.itemMasses.length} zones (itemsPerZone=${itemsPerZone}, playerCount=${this.playerCount})`,
+    );
   }
 
   /** Called when a client disconnects. Remove from replicated map so peers
@@ -187,13 +263,22 @@ export class GameRoom extends Room<GameState> {
   private update(dtMs: number) {
     const dt = dtMs / 1000;
 
-    // Build the torque-contributor list from every player. Home-zone
-    // bodies are filtered out inside ArenaSim, so we don't pre-filter.
-    // Allocation-free: we iterate the MapSchema directly, yielding plain
-    // objects the sim consumes. Small N (≤ 6 players), fine for GC.
+    // Build the torque-contributor list from every player and every idle
+    // item on the floor. Home-zone bodies are filtered out inside
+    // ArenaSim, so we don't pre-filter here.
+    //   - Players: always contribute their totalMass (base + carried).
+    //   - Items: only `idle` items contribute directly. `carried` items
+    //     are already baked into the carrier's totalMass (Day 5 pickup
+    //     step), and `delivered`/`falling` items are off the board.
+    // Small N (≤ 6 players + ≤ 30 items), fine for per-tick GC.
     const bodies: ArenaBody[] = [];
     this.state.players.forEach((p) => {
       bodies.push({ x: p.x, z: p.z, mass: p.totalMass });
+    });
+    this.state.items.forEach((it) => {
+      if (it.state === 'idle') {
+        bodies.push({ x: it.x, z: it.z, mass: it.mass });
+      }
     });
 
     updateArenaTilt(this.arenaSim, bodies, dt, gameConfig);

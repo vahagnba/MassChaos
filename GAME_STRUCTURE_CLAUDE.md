@@ -587,6 +587,12 @@ That is enough to prove the concept.
 - better camera options
 - postprocessing pass
 - deployment to public URL
+- **arena obstacles as fall-through holes** — not walls. Sliding players
+  pass over them and fall through to respawn. Placement is randomized per
+  round but symmetric so no player has a positional advantage. Holes raise
+  fall risk without breaking the slide-to-edge mechanic; walls would add
+  a platformer stopping surface that fights the tilt identity, so they
+  are rejected. See SCAFFOLD_SPEC §10a.
 
 Do not move to stretch goals before the core loop is fun with two real players.
 

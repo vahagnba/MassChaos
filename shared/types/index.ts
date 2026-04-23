@@ -134,11 +134,26 @@ export interface NetworkArena {
   totalTorqueY: number;
 }
 
+/** Replicated per-item fields. Mirrors ItemSchema in GameRoom.
+ *  `state` is a plain string: 'idle' | 'carried' | 'delivered' | 'falling'.
+ *  `carrierId` is '' when not held (Colyseus can't carry null in a string). */
+export interface NetworkItem {
+  id: string;
+  x: number;
+  z: number;
+  mass: number;
+  radius: number;
+  zoneIndex: number;
+  state: string;
+  carrierId: string;
+}
+
 /** Top-level replicated room state. `players` is a Map keyed by sessionId.
  *  `phase` is a plain string here (not the RoundState union) because
  *  Colyseus doesn't serialize discriminated unions — widening is intentional. */
 export interface NetworkState {
   players: Map<string, NetworkPlayer>;
+  items: Map<string, NetworkItem>;
   arena: NetworkArena;
   phase: string;
 }
