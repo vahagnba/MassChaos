@@ -32,7 +32,14 @@ import { spawnItems } from '../sim/items/ItemSpawner';
 import {
   processPlayerRespawns,
   processFalls,
+  isActive,
 } from '../sim/player/PlayerLifecycle';
+import {
+  createRoundState,
+  updateRound,
+  isRoundLive,
+  type RoundState as RoundStateT,
+} from '../sim/round/RoundLifecycle';
 import type { ArenaState } from 'shared/types';
 
 // ───────────────────────── Schema definitions ─────────────────────────
@@ -139,18 +146,28 @@ defineTypes(ArenaSchema, {
 });
 
 /** Top-level room state. `players` is keyed by sessionId. `phase` mirrors
- *  RoundState.phase from shared/types but as a plain string for wire format. */
+ *  RoundState.phase from shared/types but as a plain string for wire format.
+ *  `phaseEndsAt` is epoch ms — clients compute remaining time as
+ *  phaseEndsAt - Date.now() (tiny clock drift is acceptable).
+ *  `winnerId` is the sessionId of the round's winner during the `ended`
+ *  phase; '' outside that phase. */
 class GameState extends Schema {
   players = new MapSchema<PlayerSchema>();
   items = new MapSchema<ItemSchema>();
   arena = new ArenaSchema();
   phase: string = 'waiting';
+  phaseEndsAt: number = 0;
+  winnerId: string = '';
 }
 defineTypes(GameState, {
   players: { map: PlayerSchema },
   items: { map: ItemSchema },
   arena: ArenaSchema,
   phase: 'string',
+  // float64: epoch-ms timestamps exceed float32 precision (~7 sig digits
+  // vs ~13 needed). Unchanging during a phase → zero ongoing bandwidth.
+  phaseEndsAt: 'float64',
+  winnerId: 'string',
 });
 
 // ───────────────────────── Room class ─────────────────────────
@@ -171,6 +188,13 @@ export class GameRoom extends Room<GameState> {
     gameConfig.maxTiltAngleRad,
   );
 
+  // Round phase state machine. Not replicated directly — the phase/
+  // phaseEndsAt/winnerId fields on GameState are kept in sync each tick.
+  // Separated from the replicated copy so the state machine can be tested
+  // without pulling in Colyseus schema, and so mutations go through the
+  // single updateRound() entry point rather than scattered ad-hoc writes.
+  private roundState: RoundStateT = createRoundState();
+
   /** Called once when Colyseus creates this room instance. */
   onCreate() {
     this.setState(new GameState());
@@ -190,10 +214,12 @@ export class GameRoom extends Room<GameState> {
         seenPos.add(client.sessionId);
         console.log(`[GameRoom] First pos from ${client.sessionId}: (${message.x?.toFixed(2)}, ${message.z?.toFixed(2)})`);
       }
-      // While respawning, the server owns the position (frozen at fall spot,
-      // teleported home at countdown end). Ignore inbound pos or a lagging
-      // client would overwrite the teleport destination with a stale value.
-      if (p.respawnTicks > 0) return;
+      // Inactive players (respawning today; future: spectators, AFK) must
+      // not overwrite their server position from the client. The server
+      // owns position during respawn (frozen at fall spot, teleported home
+      // when the countdown ends); accepting client pos here would race
+      // the teleport.
+      if (!isActive(p)) return;
       // Defensive sanity cap against NaN / absurd / hostile values. Must be
       // wider than fallRadius so the fall detector can see an actual
       // overshoot — if we clamped to fallRadius here (as the Day 3 stopgap
@@ -240,21 +266,44 @@ export class GameRoom extends Room<GameState> {
     this.state.players.set(client.sessionId, player);
     this.playerCount++;
     console.log(`[GameRoom] Player joined: ${client.sessionId} (${this.playerCount} total)`);
+    // Round kickoff is handled by the state machine: when playerCount
+    // reaches minPlayersToStart during `waiting`, updateRound transitions
+    // to `countdown` and invokes onCountdownStart() → startRound().
+  }
 
-    // Day 5 stopgap: spawn items the moment the first player arrives, using
-    // whatever playerCount is at that moment. Later, this call moves to the
-    // countdown→playing phase transition (lobby flow) so items scale with
-    // the actual round roster. Keeping it behind startRound() means the
-    // migration is one-line: delete the onJoin call, add it at the
-    // transition.
-    if (this.playerCount === 1) {
-      this.startRound();
-    }
+  /** Pick the winner of the round that just ended. Returns the sessionId
+   *  of the top-scoring player, or '' if the room is empty / ambiguous.
+   *  Ties resolve to the insertion-order winner (first joiner of the tied
+   *  pair) — stable, deterministic, and trivial to replace when team
+   *  scoring lands. Called by the state machine on playing → ended. */
+  private pickWinner(): string {
+    let bestId = '';
+    let bestScore = -Infinity;
+    this.state.players.forEach((p) => {
+      if (p.score > bestScore) {
+        bestId = p.id;
+        bestScore = p.score;
+      }
+    });
+    return bestId;
+  }
+
+  /** Reset the room for the next round: wipe items, zero every player's
+   *  score. winnerId is cleared by the state machine itself. Carried
+   *  items get wiped along with everything else, so totalMass drops to
+   *  baseMass on the next recomputePlayerMasses tick — no manual unlink
+   *  required. Called by the state machine on ended → waiting. */
+  private resetRound() {
+    this.state.items.clear();
+    this.state.players.forEach((p) => {
+      p.score = 0;
+    });
+    console.log('[GameRoom] round reset: scores zeroed, items cleared');
   }
 
   /** Clear the items map and repopulate via the balanced spawner.
-   *  Intended to be called once per round. Today triggered on first join;
-   *  later by the phase state machine (waiting → countdown → playing). */
+   *  Called by the state machine on waiting → countdown so players see
+   *  the balanced arena during the countdown window. */
   private startRound() {
     this.state.items.clear();
     // Items-per-zone floor: the game ships with minPlayers=2, so in prod
@@ -307,6 +356,22 @@ export class GameRoom extends Room<GameState> {
   private update(dtMs: number) {
     const dt = dtMs / 1000;
 
+    // Round state machine runs FIRST so downstream guards (pickup/delivery
+    // on isRoundLive) see the current phase. Also note: at the ended →
+    // waiting boundary, onReset clears items/scores — better to do that
+    // before the item pipeline runs on stale references.
+    updateRound(this.roundState, Date.now(), gameConfig, {
+      playerCount: () => this.playerCount,
+      onCountdownStart: () => this.startRound(),
+      onRoundEnd: () => this.pickWinner(),
+      onReset: () => this.resetRound(),
+    });
+    // Mirror round state onto the replicated schema. Clients read phase/
+    // phaseEndsAt/winnerId to render timers + end-of-round UI.
+    this.state.phase = this.roundState.phase;
+    this.state.phaseEndsAt = this.roundState.phaseEndsAt;
+    this.state.winnerId = this.roundState.winnerId;
+
     // Carry pipeline runs BEFORE torque compute so this tick's torque sees
     // the updated mass distribution (items the player just touched are now
     // the player's mass, not floor mass).
@@ -344,7 +409,7 @@ export class GameRoom extends Room<GameState> {
     // Small N (≤ 6 players + ≤ 30 items), fine for per-tick GC.
     const bodies: ArenaBody[] = [];
     this.state.players.forEach((p) => {
-      if (p.respawnTicks > 0) return;
+      if (!isActive(p)) return;
       bodies.push({ x: p.x, z: p.z, mass: p.totalMass });
     });
     this.state.items.forEach((it) => {
@@ -389,15 +454,21 @@ export class GameRoom extends Room<GameState> {
    *  their drop lifecycle (arc + settling) are skipped; see isInSettling.
    *  First-come-first-served if two players are in range simultaneously —
    *  players.forEach is insertion-ordered, so the earlier joiner wins the
-   *  race on the same tick. */
+   *  race on the same tick.
+   *
+   *  Gated on `isRoundLive` so players can't grab items during countdown
+   *  or post-round — the phase-gated design means when the cyberpunk
+   *  hologram countdown lands, pickup behavior is already correct. */
   private processPickups(): void {
+    if (!isRoundLive(this.roundState.phase)) return;
     const range2 = gameConfig.pickupRange * gameConfig.pickupRange;
     const settlingTicks = this.getSettlingTicks();
     const totalTicks = this.getTotalLifespanTicks();
     this.state.players.forEach((player) => {
-      // Respawning players can't pick up — they're visually absent and
-      // their position is pinned at the fall spot (or home after teleport).
-      if (player.respawnTicks > 0) return;
+      // Inactive players (respawning today; future: spectators, AFK) can't
+      // pick up. Routing through isActive() means new "inactive" reasons
+      // extend ONE predicate instead of every guard in the codebase.
+      if (!isActive(player)) return;
       this.state.items.forEach((item) => {
         if (item.state !== 'idle') return;
         // Un-pickupable during the first `settlingTicks` of the drop
@@ -563,8 +634,12 @@ export class GameRoom extends Room<GameState> {
    *  check the carrier's distance from center — not the item's — and save
    *  one hypot per item. Threshold is strict-less-than homeRadius so you
    *  must commit to crossing the ring; float noise on the boundary won't
-   *  trigger spurious deliveries. */
+   *  trigger spurious deliveries.
+   *
+   *  Gated on `isRoundLive`: outside of `playing`, carried items stay
+   *  carried — no sneaky scoring during countdown or after round end. */
   private processDeliveries(): void {
+    if (!isRoundLive(this.roundState.phase)) return;
     const home2 = gameConfig.homeRadius * gameConfig.homeRadius;
     this.state.items.forEach((item) => {
       if (item.state !== 'carried') return;

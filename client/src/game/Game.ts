@@ -435,6 +435,29 @@ export class Game {
       if (me) score = me.score ?? 0;
     }
 
+    // Round phase diagnostics. `phaseEndsAt` is epoch ms (0 = untimed).
+    // Formatted as MM:SS during playing, Ns for short phases, '-' when
+    // untimed. Winner id is abbreviated so it fits in the overlay.
+    let phase = 'n/a';
+    let phaseRemaining = '-';
+    let winner = '';
+    if (stateReady) {
+      phase = this.room!.state.phase ?? 'n/a';
+      const endsAt = this.room!.state.phaseEndsAt ?? 0;
+      if (endsAt > 0) {
+        const remainMs = Math.max(0, endsAt - Date.now());
+        if (phase === 'playing') {
+          const totalSec = Math.ceil(remainMs / 1000);
+          const mm = Math.floor(totalSec / 60);
+          const ss = totalSec % 60;
+          phaseRemaining = `${mm}:${ss.toString().padStart(2, '0')}`;
+        } else {
+          phaseRemaining = `${(remainMs / 1000).toFixed(1)}s`;
+        }
+      }
+      winner = (this.room!.state.winnerId ?? '').slice(0, 4);
+    }
+
     updateDebugOverlay({
       input: `(${input.x.toFixed(2)}, ${input.y.toFixed(2)})`,
       pos: `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`,
@@ -453,6 +476,8 @@ export class Game {
       carried: `${carriedCount} (${carriedMass.toFixed(1)}kg)`,
       score: score.toFixed(1),
       respawn: isRespawning ? `RESPAWNING (${myRespawnTicks})` : 'alive',
+      phase: `${phase} ${phaseRemaining}`,
+      winner: winner || '-',
       '|F_input|': fInputMag.toFixed(2),
       '|F_down|': fDownMag.toFixed(2),
     });

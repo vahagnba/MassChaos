@@ -47,6 +47,15 @@ export function getRespawnPosition(_player: LifecyclePlayer): { x: number; z: nu
   return { x: 0, z: 0 };
 }
 
+/** Single source of truth for "is this player in the game right now?" All
+ *  gameplay-gating code (torque contribution, pickup, pos ingest) should
+ *  call this instead of hand-rolling a `respawnTicks > 0` check — future
+ *  reasons a player can be present-but-inactive (spectators, AFK, kicked,
+ *  etc.) extend this predicate in ONE place, not everywhere it's used. */
+export function isActive(player: LifecyclePlayer): boolean {
+  return player.respawnTicks === 0;
+}
+
 /** Ticks from fall detection to automatic respawn. */
 export function respawnDelayTicks(cfg: GameConfig): number {
   return Math.ceil((cfg.respawnDelayMs * cfg.serverTickRate) / 1000);

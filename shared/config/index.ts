@@ -183,7 +183,18 @@ export const gameConfig = {
   // ───── Round ─────
   roundDurationMs: 120_000, // 2 minutes
   respawnDelayMs: 2000,
+  // Reserved pass-through phase today — a future cyberpunk "3-2-1" hologram
+  // will render during this window. The server gates pickups/deliveries on
+  // `isRoundLive(phase)` (playing only), so countdown already behaves
+  // correctly; only the client visual is missing.
   countdownMs: 3000,
+  // How long the `ended` phase lingers before auto-restart. Gives players
+  // a beat to see the winner + final scores before everything resets.
+  roundEndDisplayMs: 5000,
+  // Minimum connected players required to leave `waiting` and begin a
+  // countdown. 1 for solo dev testing; raise for prod (2+) once the
+  // no-bots rule becomes binding in match configs.
+  minPlayersToStart: 1,
 
   // ───── Movement / control mode ─────
   // When true (default), WASD is rotated by the camera's horizontal forward

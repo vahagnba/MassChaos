@@ -163,10 +163,15 @@ export interface NetworkItem {
 
 /** Top-level replicated room state. `players` is a Map keyed by sessionId.
  *  `phase` is a plain string here (not the RoundState union) because
- *  Colyseus doesn't serialize discriminated unions — widening is intentional. */
+ *  Colyseus doesn't serialize discriminated unions — widening is intentional.
+ *  `phaseEndsAt` is an epoch-ms timestamp (0 when the current phase is
+ *  untimed); clients compute remaining time as phaseEndsAt - Date.now().
+ *  `winnerId` is the top-score sessionId during `ended`, '' otherwise. */
 export interface NetworkState {
   players: Map<string, NetworkPlayer>;
   items: Map<string, NetworkItem>;
   arena: NetworkArena;
   phase: string;
+  phaseEndsAt: number;
+  winnerId: string;
 }
