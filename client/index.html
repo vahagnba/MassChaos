@@ -31,11 +31,88 @@
       z-index: 100;
       text-shadow: 0 0 2px #000;
     }
+    /* ───── HUD ─────
+       Three zones. All monospace + neon glow to match the debug overlay
+       aesthetic. `pointer-events: none` so nothing steals mouse input
+       from the game canvas. */
+    #hud-center {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: #0f0;
+      font-family: monospace;
+      font-size: 36px;
+      font-weight: bold;
+      letter-spacing: 2px;
+      text-align: center;
+      text-shadow: 0 0 8px #0f0, 0 0 16px #0f0;
+      pointer-events: none;
+      z-index: 100;
+      line-height: 1.1;
+    }
+    /* Smaller secondary line under the big center text (used for "NEXT
+       ROUND IN Ns" during ended, etc.). Rendered as <small> inside
+       #hud-center so the parent handles positioning. */
+    #hud-center small {
+      display: block;
+      font-size: 14px;
+      font-weight: normal;
+      letter-spacing: 1px;
+      opacity: 0.7;
+      margin-top: 4px;
+    }
+    #hud-scores {
+      position: fixed;
+      top: 8px;
+      right: 8px;
+      color: #0f0;
+      font-family: monospace;
+      font-size: 14px;
+      pointer-events: none;
+      z-index: 100;
+      text-shadow: 0 0 4px #0f0;
+      min-width: 140px;
+      text-align: right;
+    }
+    #hud-scores .row {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      padding: 2px 0;
+      white-space: nowrap;
+    }
+    #hud-scores .row .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      box-shadow: 0 0 4px currentColor;
+    }
+    #hud-scores .row.self { color: #fff; text-shadow: 0 0 6px #fff; }
+    #hud-scores .row.leader { font-weight: bold; }
+    #hud-carry {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      color: #ccff33;
+      font-family: monospace;
+      font-size: 16px;
+      pointer-events: none;
+      z-index: 100;
+      text-shadow: 0 0 6px #ccff33;
+      letter-spacing: 1px;
+    }
+    #hud-carry.hidden,
+    #hud-center.hidden { display: none; }
   </style>
 </head>
 <body>
   <div id="debug-overlay" class="hidden"></div>
   <div id="connection-status">Connecting...</div>
+  <div id="hud-center" class="hidden"></div>
+  <div id="hud-scores"></div>
+  <div id="hud-carry" class="hidden"></div>
   <script type="module" src="/src/app/main.ts"></script>
 </body>
 </html>

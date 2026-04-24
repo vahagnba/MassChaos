@@ -29,6 +29,7 @@ import { addLights } from '../render/lights';
 import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
 import { Trail } from '../render/trail';
 import { ItemRenderer } from '../render/itemRenderer';
+import { HUD } from '../ui/hud';
 import { updateDebugOverlay } from '../debug/debugOverlay';
 import { debugFlags } from '../debug/debugFlags';
 import { PlayerVectorsDebug } from '../debug/playerVectors';
@@ -49,6 +50,7 @@ export class Game {
   private playerMesh: PlayerMeshHandles;
   private trail: Trail;
   private itemRenderer: ItemRenderer;
+  private hud: HUD;
   private vectorsDebug: PlayerVectorsDebug;
   private arenaDebug: ArenaVectorsDebug;
   private clock = new THREE.Clock();
@@ -132,6 +134,11 @@ export class Game {
     // Meshes parent under arenaGroup so they tilt with the arena.
     this.itemRenderer = new ItemRenderer(this.arenaGroup);
 
+    // HUD owns the round/score/carry DOM overlay. No scene attachment —
+    // it writes directly to the cached elements in index.html. Safe to
+    // construct pre-attachRoom; update() no-ops without a room.
+    this.hud = new HUD();
+
     // Q → drop all carried items. Server-authoritative: we just send the
     // intent, the server does the state mutation (items back to 'idle' at
     // the player's current position). No-op while in home because auto-
@@ -158,6 +165,8 @@ export class Game {
     // the onAdd handler fires retroactively for entries present at
     // attach time as well as future additions.
     this.itemRenderer.attachRoom(room);
+    // HUD wires its onRemove listener for the scoreboard row cleanup.
+    this.hud.attachRoom(room);
   }
 
   private loop = (): void => {
@@ -341,6 +350,11 @@ export class Game {
     // Meshes themselves are created/destroyed via onAdd/onRemove wired in
     // attachRoom — this call is just per-frame position tracking.
     this.itemRenderer.update();
+
+    // HUD: phase text, scoreboard, carry indicator. Pure state reader,
+    // writes DOM text only. Safe even before the Colyseus room attaches
+    // (self-guarded inside).
+    this.hud.update();
 
     // 5c) Network send. Day 3 stopgap: push local position to server at the
     //     server tick rate. Day 4 will replace this with input + reconcile.
