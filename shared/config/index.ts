@@ -164,9 +164,18 @@ export const gameConfig = {
   // Polar angle above the arena plane in degrees (60° = fairly top-down).
   cameraAngle: 60,
   cameraOrbitSensitivity: 0.3,
-  cameraZoomSensitivity: 0.5,
+  // Zoom responsiveness. Internal constant is 0.01 (wheel px → world units),
+  // so a typical wheel click (~100px deltaY) moves the camera by
+  //   100 × cameraZoomSensitivity × 0.01 world units.
+  // At 2.0: ~2 units per click, ~8 clicks to traverse the full range — a
+  // responsive feel. Bumping lower made the zoom feel dead; raising much
+  // higher skips past your intended framing in one flick.
+  cameraZoomSensitivity: 2.0,
   cameraMinDistance: 5,
-  cameraMaxDistance: 20,
+  // Must be >= cameraDistance (22) or the initial value gets silently
+  // clamped on startup (see clamp() in OrbitCamera constructor). Widened
+  // to 30 so there's also headroom to pull back for the "overview" feel.
+  cameraMaxDistance: 30,
   // Lerp factor for camera smoothing.
   cameraDamping: 0.1,
   // Shift the camera's lookAt target LEFT in camera-local world units so

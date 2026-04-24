@@ -25,10 +25,6 @@
  *   cameraMinDistance / cameraMaxDistance (zoom clamp),
  *   cameraOrbitSensitivity, cameraZoomSensitivity (input scaling),
  *   cameraDamping (smoothing lerp factor).
- *
- * Known quirk (see Day 2 follow-ups):
- *   gameConfig.cameraDistance (22) > cameraMaxDistance (20). We clamp on
- *   startup so initial distance resolves to 20.
  */
 import * as THREE from 'three';
 import { gameConfig } from '../config/gameConfig';
