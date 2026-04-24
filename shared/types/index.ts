@@ -120,6 +120,12 @@ export interface NetworkPlayer {
   score: number;
   /** baseMass + carried item masses. Day 3: equals playerBaseMass. */
   totalMass: number;
+  /** Fall/respawn countdown, in server ticks. 0 = alive; >0 = the player
+   *  just fell off and is counting down to auto-teleport back to home.
+   *  Same pattern as ItemState.respawnTicks. Client reads this to hide
+   *  its own pawn, freeze movement, and skip outgoing pos messages while
+   *  the countdown runs. */
+  respawnTicks: number;
 }
 
 /** Replicated arena tilt fields. See ArenaSchema in server GameRoom for

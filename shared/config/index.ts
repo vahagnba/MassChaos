@@ -152,7 +152,11 @@ export const gameConfig = {
   // cancels, so the hill defines the ceiling, not the payload.
   slideDrag: 1.0,
   // Beyond this radial distance, the player falls off and respawns.
-  fallRadius: 13,
+  // Set just past arenaRadius (12) so the pawn visibly crosses the edge
+  // before the fall triggers — a tiny grace window for visual feedback,
+  // not a full "stroll off the map" buffer. Tune down toward arenaRadius
+  // for harsher edges, up for more forgiving overshoots.
+  fallRadius: 12.3,
 
   // ───── Camera ─────
   // Orbit distance from the player (world units).

@@ -29,6 +29,10 @@ import { Schema, defineTypes, MapSchema } from '@colyseus/schema';
 import { gameConfig } from 'shared/config';
 import { updateArenaTilt, createArenaState, type ArenaBody } from '../sim/arena/ArenaSim';
 import { spawnItems } from '../sim/items/ItemSpawner';
+import {
+  processPlayerRespawns,
+  processFalls,
+} from '../sim/player/PlayerLifecycle';
 import type { ArenaState } from 'shared/types';
 
 // ───────────────────────── Schema definitions ─────────────────────────
@@ -51,6 +55,10 @@ class PlayerSchema extends Schema {
   color: string = '#ffffff';
   score: number = 0;
   totalMass: number = 0;
+  /** Fall/respawn countdown in server ticks. 0 = alive. >0 means the player
+   *  just fell off the edge and is waiting to teleport back home. Mirrors
+   *  ItemSchema.respawnTicks — same mental model, single uint16. */
+  respawnTicks: number = 0;
 }
 defineTypes(PlayerSchema, {
   id: 'string',
@@ -59,6 +67,7 @@ defineTypes(PlayerSchema, {
   color: 'string',
   score: 'float32',
   totalMass: 'float32',
+  respawnTicks: 'uint16',
 });
 
 /** Replicated per-item slice.
@@ -181,20 +190,20 @@ export class GameRoom extends Room<GameState> {
         seenPos.add(client.sessionId);
         console.log(`[GameRoom] First pos from ${client.sessionId}: (${message.x?.toFixed(2)}, ${message.z?.toFixed(2)})`);
       }
-      // Defensive: clients could send NaN or absurd values; clamp gently to
-      // the fall radius to keep torque bounded.
-      const x = Number.isFinite(message.x) ? message.x : 0;
-      const z = Number.isFinite(message.z) ? message.z : 0;
-      const r = Math.hypot(x, z);
-      const cap = gameConfig.fallRadius;
-      if (r > cap) {
-        const s = cap / r;
-        p.x = x * s;
-        p.z = z * s;
-      } else {
-        p.x = x;
-        p.z = z;
-      }
+      // While respawning, the server owns the position (frozen at fall spot,
+      // teleported home at countdown end). Ignore inbound pos or a lagging
+      // client would overwrite the teleport destination with a stale value.
+      if (p.respawnTicks > 0) return;
+      // Defensive sanity cap against NaN / absurd / hostile values. Must be
+      // wider than fallRadius so the fall detector can see an actual
+      // overshoot — if we clamped to fallRadius here (as the Day 3 stopgap
+      // did), fall detection would never trigger. 3× fallRadius is room
+      // for physically plausible frame-overshoot, still bounds torque.
+      const maxAbs = gameConfig.fallRadius * 3;
+      const x = Number.isFinite(message.x) ? Math.max(-maxAbs, Math.min(maxAbs, message.x)) : 0;
+      const z = Number.isFinite(message.z) ? Math.max(-maxAbs, Math.min(maxAbs, message.z)) : 0;
+      p.x = x;
+      p.z = z;
     });
 
     // Drop: client presses Q → sends 'drop'. We scatter every item the
@@ -301,14 +310,23 @@ export class GameRoom extends Room<GameState> {
     // Carry pipeline runs BEFORE torque compute so this tick's torque sees
     // the updated mass distribution (items the player just touched are now
     // the player's mass, not floor mass).
-    //   Order matters: respawn countdowns first (so an item whose timer
-    //   hits 0 this frame teleports back before pickup considers it),
-    //   pickups then, then drag item positions to their carriers, then
-    //   deliver any carried item whose carrier has entered home, finally
-    //   recompute masses. If recompute ran before delivery, a just-
-    //   delivered item would still count in its carrier's mass for this
-    //   tick's torque.
+    //   Order matters:
+    //     1. item respawn countdowns — a freshly-respawned item is eligible
+    //        for pickup this same tick, no dead frame
+    //     2. player respawn countdowns — a just-teleported player is alive
+    //        for the rest of the tick
+    //     3. fall detection — new falls arm respawnTicks and scatter items;
+    //        runs AFTER step 2 so a just-respawned player at (0,0) can't
+    //        be immediately re-falled by a stale pos read
+    //     4. pickups — skips respawning players (guard in processPickups)
+    //     5. sync carried positions → deliveries → recompute masses
+    //   If recompute ran before delivery, a just-delivered item would still
+    //   count in its carrier's mass for this tick's torque.
     this.processRespawns();
+    processPlayerRespawns(this.state.players);
+    processFalls(this.state.players, gameConfig, (id, x, z) =>
+      this.dropPlayerItems(id, x, z),
+    );
     this.processPickups();
     this.syncCarriedItemPositions();
     this.processDeliveries();
@@ -317,13 +335,16 @@ export class GameRoom extends Room<GameState> {
     // Build the torque-contributor list from every player and every idle
     // item on the floor. Home-zone bodies are filtered out inside
     // ArenaSim, so we don't pre-filter here.
-    //   - Players: always contribute their totalMass (base + carried).
+    //   - Players: contribute their totalMass (base + carried) WHEN ALIVE.
+    //     Respawning players are off the board visually, so we exclude
+    //     them here — otherwise a ghosted player would still tilt the arena.
     //   - Items: only `idle` items contribute directly. `carried` items
     //     are already baked into the carrier's totalMass (via recompute
     //     above), and `delivered`/`falling` items are off the board.
     // Small N (≤ 6 players + ≤ 30 items), fine for per-tick GC.
     const bodies: ArenaBody[] = [];
     this.state.players.forEach((p) => {
+      if (p.respawnTicks > 0) return;
       bodies.push({ x: p.x, z: p.z, mass: p.totalMass });
     });
     this.state.items.forEach((it) => {
@@ -374,6 +395,9 @@ export class GameRoom extends Room<GameState> {
     const settlingTicks = this.getSettlingTicks();
     const totalTicks = this.getTotalLifespanTicks();
     this.state.players.forEach((player) => {
+      // Respawning players can't pick up — they're visually absent and
+      // their position is pinned at the fall spot (or home after teleport).
+      if (player.respawnTicks > 0) return;
       this.state.items.forEach((item) => {
         if (item.state !== 'idle') return;
         // Un-pickupable during the first `settlingTicks` of the drop
@@ -473,10 +497,22 @@ export class GameRoom extends Room<GameState> {
         accepted = true;
         break;
       }
-      // Rare: all attempts failed (e.g. dropping at the very edge). Use
-      // the last candidate — may visually overlap briefly; respawn will
-      // clean it up in a few seconds.
+      // All 10 attempts failed — usually because the scatter disk overlaps
+      // the arena edge (big payload dropped near the rim: large zoneRadius
+      // means a large fraction of candidate samples land off-arena). Pull
+      // the last candidate onto the safe interior (r ≤ arenaRadius - vs)
+      // so an item can't leak off the platform. Visual overlap with other
+      // dropped items is acceptable — the respawn cycle sweeps it up in a
+      // few seconds. An item OFF the arena is not: it would sit past the
+      // edge forever until respawn, giving a free tilt bias to one side.
       if (!accepted) {
+        const rFallback = Math.hypot(fallbackX, fallbackZ);
+        const maxR = gameConfig.arenaRadius - vs;
+        if (rFallback > maxR && rFallback > 1e-6) {
+          const s = maxR / rFallback;
+          fallbackX *= s;
+          fallbackZ *= s;
+        }
         it.x = fallbackX;
         it.z = fallbackZ;
         placed.push({ x: fallbackX, z: fallbackZ, r: vs });

@@ -135,14 +135,32 @@ export class Trail {
    */
   update(pos: Vec2, nowSec: number): void {
     const y = 0.05; // slightly above arena floor for visibility
+
+    // Clamp the sample onto the arena disk. The trail is tire tracks on the
+    // platform — it should never render past the edge, otherwise a brief
+    // overshoot (the grace window between arenaRadius and fallRadius, or
+    // slide inertia) leaves ribbon floating in space. Projecting radially
+    // onto the edge keeps the tail anchored *at* the edge where the pawn
+    // last touched ground; the 1cm movement check below uses these clamped
+    // coords so repeated radial-only motion past the edge doesn't stack
+    // duplicate samples at the same projected point.
+    let sampleX = pos.x;
+    let sampleZ = pos.y;
+    const r = Math.hypot(sampleX, sampleZ);
+    if (r > gameConfig.arenaRadius) {
+      const s = gameConfig.arenaRadius / r;
+      sampleX *= s;
+      sampleZ *= s;
+    }
+
     const newest = this.samples[0];
 
     // Only push a new sample if the player has moved meaningfully.
     const moved =
-      !newest || Math.hypot(pos.x - newest.x, pos.y - newest.z) > 0.01;
+      !newest || Math.hypot(sampleX - newest.x, sampleZ - newest.z) > 0.01;
 
     if (moved) {
-      this.samples.unshift({ x: pos.x, z: pos.y, t: nowSec });
+      this.samples.unshift({ x: sampleX, z: sampleZ, t: nowSec });
       if (this.samples.length > this.capacity) {
         this.samples.length = this.capacity;
       }
@@ -242,5 +260,12 @@ export class Trail {
     this.mesh.geometry.setDrawRange(0, indexCount);
     (this.mesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.mesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  /** Drop every sample. Call on teleport (respawn) so the next update()
+   *  doesn't draw a ribbon connecting the fall spot to the home spawn. */
+  clear(): void {
+    this.samples.length = 0;
+    this.mesh.geometry.setDrawRange(0, 0);
   }
 }

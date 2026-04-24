@@ -68,6 +68,12 @@ export class Game {
   private visualTiltX = 0;
   private visualTiltZ = 0;
 
+  // Respawn edge tracker. We need to notice the frame when the server's
+  // countdown flips from >0 → 0 so we can clear the trail (otherwise the
+  // next trail.update would connect the fall spot to the home spawn with
+  // a ribbon). A single boolean captures this transition cheaply.
+  private wasRespawning = false;
+
   // Local player simulation state. Narrow subset of the shared PlayerState —
   // the movement integrator only reads/writes position, velocity, facing.
   // When movement moves to the server, this becomes a "predicted local view"
@@ -173,13 +179,49 @@ export class Game {
     //     The debug digit-key override stays as an escape hatch for tuning
     //     — if the user has nudged debugMass away from playerBaseMass via
     //     the 1–9 keys, honor that. Press 0 to release back to server mass.
+    //     Same room read also grabs our respawn state and server position
+    //     — cheap to fold into one lookup.
     let serverMass: number = gameConfig.playerBaseMass;
+    let myRespawnTicks = 0;
+    let myServerX = 0;
+    let myServerZ = 0;
     if (this.room?.state?.players) {
       const me = this.room.state.players.get(this.room.sessionId);
-      if (me) serverMass = me.totalMass ?? gameConfig.playerBaseMass;
+      if (me) {
+        serverMass = me.totalMass ?? gameConfig.playerBaseMass;
+        myRespawnTicks = me.respawnTicks ?? 0;
+        myServerX = me.x ?? 0;
+        myServerZ = me.z ?? 0;
+      }
     }
     const debugOverride = debugFlags.debugMass !== gameConfig.playerBaseMass;
     this.playerState.mass = debugOverride ? debugFlags.debugMass : serverMass;
+
+    // 1b) Respawn state. While `isRespawning`, the server owns our position
+    //     (frozen at fall spot, teleported home when the countdown ends).
+    //     We mirror that into the local sim so when the pawn reappears it's
+    //     at the server's coords with zero velocity — no local prediction
+    //     divergence to reconcile. `justRespawned` fires on the single frame
+    //     the teleport lands, so we can clear the trail exactly once.
+    const isRespawning = myRespawnTicks > 0;
+    const justRespawned = this.wasRespawning && !isRespawning;
+    this.wasRespawning = isRespawning;
+    if (isRespawning || justRespawned) {
+      this.playerState.position.x = myServerX;
+      this.playerState.position.y = myServerZ;
+      this.playerState.velocity.x = 0;
+      this.playerState.velocity.y = 0;
+    }
+    if (justRespawned) {
+      // Drop the fall-spot samples so the first post-respawn trail.update
+      // doesn't stitch a ribbon across the arena.
+      this.trail.clear();
+    }
+    // Mesh visibility follows respawn state every frame. Option A from the
+    // design discussion: fully hide the pawn during the 2s delay. Falling-
+    // visual polish (explode/shatter) would replace this single line with
+    // a small VFX driver — the gate itself stays here.
+    this.playerMesh.group.visible = !isRespawning;
 
     // 2) Pick the rotation angle to apply to input before integration.
     //    - Camera-relative (default): rotate by -cameraYaw so W always goes
@@ -217,12 +259,17 @@ export class Game {
     const torqueMag = Math.hypot(totalTorqueX, totalTorqueY);
 
     // 3) Step the simulation. Pure function — writes to playerState in place.
-    updatePlayerMovement(
-      this.playerState,
-      { move: input, cameraForwardAngleRad, slopeVec },
-      dt,
-      gameConfig,
-    );
+    //    Skipped while respawning: local position is pinned to the server's
+    //    (fall spot → home on teleport), velocity is zero, integrating with
+    //    any input would just re-introduce drift against the server.
+    if (!isRespawning) {
+      updatePlayerMovement(
+        this.playerState,
+        { move: input, cameraForwardAngleRad, slopeVec },
+        dt,
+        gameConfig,
+      );
+    }
 
     // 4) Sync render transform from sim state.
     //    Sim Vec2: .x = world X, .y = world Z.
@@ -249,7 +296,17 @@ export class Game {
     this.playerMesh.tire.rotation.z -= (speed * dt) / gameConfig.playerRadius;
 
     // 5) Trail + camera follow.
-    this.trail.update(p, elapsed);
+    //    Trail skipped during respawn: position is pinned, so trail.update
+    //    would either do nothing (movement threshold) or, on the teleport
+    //    frame, push a sample at home right next to the old fall-spot
+    //    samples and draw a connecting ribbon. `justRespawned` already
+    //    cleared the buffer; let the next "alive" frame seed it fresh.
+    //    Camera always follows — when position snaps home on teleport,
+    //    camera snaps with it (OrbitCamera reads playerPos directly, no
+    //    damping on that input).
+    if (!isRespawning) {
+      this.trail.update(p, elapsed);
+    }
     this.orbitCamera.update(p, dt);
 
     // 5b) Debug vectors (gated on debugFlags internally).
@@ -288,9 +345,11 @@ export class Game {
     // 5c) Network send. Day 3 stopgap: push local position to server at the
     //     server tick rate. Day 4 will replace this with input + reconcile.
     //     Safe to send as soon as the room exists — only READING state needs
-    //     the sync guard above.
+    //     the sync guard above. Muted during respawn: the server also
+    //     ignores inbound pos while respawnTicks > 0, but skipping on the
+    //     client saves bandwidth and keeps the intent obvious.
     this.posSendAccum += dt;
-    if (this.room && this.posSendAccum >= this.posSendIntervalSec) {
+    if (this.room && !isRespawning && this.posSendAccum >= this.posSendIntervalSec) {
       this.posSendAccum = 0;
       this.room.send('pos', { x: p.x, z: p.y });
     }
@@ -393,6 +452,7 @@ export class Game {
       mass: this.playerState.mass.toFixed(1),
       carried: `${carriedCount} (${carriedMass.toFixed(1)}kg)`,
       score: score.toFixed(1),
+      respawn: isRespawning ? `RESPAWNING (${myRespawnTicks})` : 'alive',
       '|F_input|': fInputMag.toFixed(2),
       '|F_down|': fDownMag.toFixed(2),
     });
