@@ -396,6 +396,96 @@ Move from programmer art to readable neon identity.
 
 ---
 
+## Day 8.5 — Pawn port + render optimization
+
+### Goal
+Ship the dual-tire cyber-wheel pawn (designed in `prototypes/pawn.html`)
+into the game without inflating draw-call or VRAM budgets. Target: 20
+players × 50 items at 60fps on mid-range integrated GPUs.
+
+### Context
+The prototype is assembled naively — one `Mesh` per visual part (~111
+meshes per pawn). At 20 players that's ~2,200 draw calls from pawns
+alone and a costly `MeshPhysicalMaterial.transmission` pass per sphere.
+Geometry total is fine (~15k tris/pawn); the cost is in draw calls and
+the transmissive sphere. None of the fixes change the look.
+
+### Tasks
+1. **Extract geometry factories.** Create `buildTireGeometry()`,
+   `buildSpokeGeometry()`, `buildSidewallRingGeometry()`,
+   `buildSphereGeometry()`, etc. in `client/src/render/playerMesh.ts`.
+   Each returns a `BufferGeometry` once — shared across all players.
+2. **InstancedMesh for repeated sub-parts:**
+   - 36 tread grooves per tire → 1 `InstancedMesh`
+   - 14 spokes per tire → 1 `InstancedMesh`
+   - Per-instance matrix set once at creation; nothing per-frame.
+3. **Merge static colored geometry per pawn** via
+   `BufferGeometryUtils.mergeGeometries`. Target layout:
+   - one merged mesh for black rubber (both tires)
+   - one merged mesh for red emissive (grooves + spokes + center rings)
+   - one merged mesh for blue emissive (sidewall rings + gap rim)
+   - separate translucent sphere
+4. **Drop `MeshPhysicalMaterial.transmission`.** Replace the sphere's
+   material with `MeshStandardMaterial` using `transparent: true`,
+   `opacity: 0.35`, and a strong `emissive` driven by the shared
+   `neonBlue` config key. Visually close; single-pass, cheap.
+5. **Per-player color system — distinguishable and optimized.**
+   Each player in a room must be visually distinct at a glance.
+   - **Palette**: config-driven (`gameConfig.teamColors`, already used).
+     Must be perceptually distinguishable for FFA (up to 6 unique hues,
+     ideally up to 20 for open-arena mode) and team-grouped for 3v3
+     (2 team colors × 3 players each).
+   - **Color source**: server assigns `player.color` in `onJoin`
+     (`GameRoom.ts`); client reads it straight from the replicated
+     schema. No client-side color negotiation needed.
+   - **Which parts tint**: sidewall rings + sphere emissive + optional
+     ground ring pick up the player color. Tire black, tread red, gap
+     blue stay constant (pawn-identity anchors).
+   - **Rendering approach**: `InstancedMesh` with `setColorAt(i, color)`
+     for the colored merged meshes. One draw call per color-group covers
+     all 20 players at once — color variation is zero extra draw calls.
+     Shared geometry is untouched.
+   - **Lifecycle**:
+     - On player add: pick a free instance slot, write matrix + color,
+       store sessionId → slot mapping.
+     - On player leave: free the slot (move last instance into the freed
+       slot to keep the instance array compact; `InstancedMesh.count`
+       decrements).
+     - On team reassignment: `setColorAt(slot, newColor)` — no
+       instance churn.
+   - **Verify in both modes**: spawn a 6-player FFA stress and a 3v3
+     stress (2 teams × 3 players each). Colors must be immediately
+     legible at typical play distance; teammates must share exact hue
+     in 3v3.
+6. **Move the new pawn constants into `gameConfig`** under a `pawn` group:
+   outer radius, tube radius, gap, sphere radius, `neonBlue`,
+   `sphereGlow`, groove count, spoke count, tread/groove dims.
+7. **Retire the classic pawn path** once the new one has clearly won
+   the comparison. The classic impl should live at
+   `client/src/render/playerMeshClassic.ts` and stay selectable via
+   `gameConfig.pawnStyle` ('classic' | 'dual') until retired — this
+   preserves a known-good baseline for perf + feel comparisons during
+   the Day 8.5 optimization pass. Prototype HTML stays in
+   `prototypes/pawn.html` as the design reference.
+8. **Stress-test** with 20 fake pawns in a dev scene (no server needed):
+   a loop that spawns 20 instances and jitters their positions. Record
+   draw calls, FPS, and VRAM in the debug overlay.
+
+### Acceptance criteria
+- Single pawn visually matches the prototype within a minute of side-by-side
+- 20 pawns in the stress scene hold 60fps on mid-range integrated GPU
+- Per-pawn draw-call count ≤ 6 (was ~111 in prototype)
+- VRAM usage for 20 pawns under 5 MB (all geometry shared)
+- No `MeshPhysicalMaterial.transmission` in the scene
+- Team color variation works without any geometry duplication
+
+### Deliverable
+Screenshot comparison: one client-side stress scene at 20 pawns with
+FPS + draw-call overlay visible. Commit includes the stress-scene
+entry point behind a URL flag (e.g. `?stress=pawns`).
+
+---
+
 ## Day 9 — Structure cleanup and second real player path
 
 ### Goal

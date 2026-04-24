@@ -17,14 +17,35 @@
  *     config at runtime — intentional.
  *   - The keys here mirror SCAFFOLD_SPEC_CLAUDE §17. If you add a tunable,
  *     add it here first, then reference it from sim/render code.
+ *   - A few module-scope consts appear BEFORE the config literal: they're
+ *     values other fields depend on (e.g. fallRadius derives from
+ *     arenaRadius + grace margin). `as const` doesn't allow field
+ *     self-reference inside the literal, so the dependency graph lives
+ *     in named top-level consts. Change the source constant and every
+ *     derived field tracks.
  */
+
+// Arena radius drives several other tunables (fallRadius, eventually
+// camera-distance / item-zones if we make them proportional). Named up
+// here so consumers of the config are reading the authoritative value,
+// not a copy that could drift.
+const ARENA_RADIUS = 14.4;
+// World-unit overshoot past the arena edge before the fall triggers —
+// a tiny visual grace window so the pawn is clearly "off the edge"
+// before respawning. Kept as an absolute value because the visual feel
+// is a consistent "nudge past the lip," not a ratio.
+const FALL_GRACE_MARGIN = 0.3;
+
 export const gameConfig = {
   // ───── Arena ─────
   // Disk radius in world units. Anything past `fallRadius` is "off the edge".
-  arenaRadius: 12,
+  // Was 12 originally; bumped +20% to 14.4 for visual scale + more room to
+  // maneuver at higher player counts. Sourced from ARENA_RADIUS above so
+  // fallRadius stays in sync automatically.
+  arenaRadius: ARENA_RADIUS,
   // Radius of the mass-neutral home zone at the center. Items/players inside
   // this circle do NOT contribute to balance torque (see GAME_STRUCTURE §8).
-  homeRadius: 2.5,
+  homeRadius: 3.0,
   // Hard cap on how far the arena can tilt (radians). ~0.45 rad ≈ 26°.
   maxTiltAngleRad: 0.45,
   // How quickly tilt responds to torque. Higher = twitchier.
@@ -116,6 +137,11 @@ export const gameConfig = {
   // Empty-handed mass. Gets summed with carried item masses outside home zone.
   playerBaseMass: 1.5,
   playerRadius: 0.35,
+  // Pawn visual style. 'classic' = Day 2 single-tire Tron wheel, kept as
+  // the comparison baseline during Day 8.5 optimization work.
+  // 'dual' = dual-tire cyber-wheel ported from prototypes/pawn.html.
+  // Switch requires reload (chosen at mesh construction time).
+  pawnStyle: 'dual' as 'classic' | 'dual',
   // WASD push magnitude (force, not target speed). Terminal speed on flat
   // ground with no slope = playerInputForce / (baseDrag × mass) ≈ 6.67 m/s
   // at mass=1.5, which matches the old baseMoveSpeed of 6. When items add
@@ -152,11 +178,10 @@ export const gameConfig = {
   // cancels, so the hill defines the ceiling, not the payload.
   slideDrag: 1.0,
   // Beyond this radial distance, the player falls off and respawns.
-  // Set just past arenaRadius (12) so the pawn visibly crosses the edge
-  // before the fall triggers — a tiny grace window for visual feedback,
-  // not a full "stroll off the map" buffer. Tune down toward arenaRadius
-  // for harsher edges, up for more forgiving overshoots.
-  fallRadius: 12.3,
+  // Derived: arenaRadius + FALL_GRACE_MARGIN. Change ARENA_RADIUS and
+  // this tracks automatically. Change FALL_GRACE_MARGIN for a harsher
+  // (→ 0) or more forgiving (→ larger) edge.
+  fallRadius: ARENA_RADIUS + FALL_GRACE_MARGIN,
 
   // ───── Camera ─────
   // Orbit distance from the player (world units).

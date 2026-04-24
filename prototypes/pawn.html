@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pawn Prototype — dual-tire cyber-wheel</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; }
+    #info {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      color: #0f0;
+      font-family: monospace;
+      font-size: 12px;
+      pointer-events: none;
+      text-shadow: 0 0 4px #0f0;
+      line-height: 1.5;
+    }
+    #controls {
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      color: #0f0;
+      font-family: monospace;
+      font-size: 11px;
+      text-shadow: 0 0 3px #0f0;
+      pointer-events: auto;
+    }
+    #controls label { display: block; margin: 4px 0; }
+    #controls input[type="checkbox"] { accent-color: #0f0; margin-right: 6px; }
+  </style>
+  <!-- Three.js via ESM CDN — matches client package.json (^0.162.0). -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.162.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.162.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="info">
+    Pawn prototype — dual-tire cyber-wheel<br>
+    Drag: orbit · Scroll: zoom · R: toggle roll
+  </div>
+  <div id="controls">
+    <label><input type="checkbox" id="toggle-roll"> Auto-roll</label>
+    <label><input type="checkbox" id="toggle-ground" checked> Ground grid</label>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // ───────── Proportions (using the user's "cm" numbers directly as
+    // world units — only their ratios matter for the prototype). ─────────
+    const outerR = 1.25;               // tire outer radius
+    const innerR = 0.75;               // tire inner hole radius
+    const tubeR = (outerR - innerR) / 2; // 0.25 — torus tube radius
+    const majorR = outerR - tubeR;     // 1.0 — torus center-to-tube
+    // Tire width is derived from the torus cross-section, not independent.
+    // A torus has a circular cross-section (2×tubeR wide both radially
+    // and axially). The earlier axial scale of 0.8 squished that circle
+    // into an ellipse — the tires read "oval." Dropping the scale makes
+    // the cross-section circular again; the trade-off is that width now
+    // matches rubber thickness (0.5) rather than the originally-specced
+    // 0.4. Downstream positioning (gap, sidewall rings, groove length)
+    // recomputes from tireWidth, so only this constant changes.
+    const tireWidth = 2 * tubeR;       // 0.5 — natural width of a circular torus
+    const gap = 0.25;                  // distance between the two tires
+    const sphereR = 0.55;              // transparent center sphere
+
+    // Shared neon-blue parameter. Drives both the sidewall circles and
+    // the sphere's inner glow, so the pawn reads as a single color
+    // family. Change this one value to re-tint the whole "blue" layer.
+    const neonBlue = 0x55aaff;
+    // Sphere glow intensity (MeshPhysicalMaterial.emissiveIntensity).
+    // Tiny values still register clearly because the sphere is
+    // translucent — the glow illuminates from inside.
+    const sphereGlow = 0.3;
+
+    // ───────── Scene, camera, renderer ─────────
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x02030a);
+
+    const camera = new THREE.PerspectiveCamera(
+      45, window.innerWidth / window.innerHeight, 0.01, 100,
+    );
+    camera.position.set(3.5, 2.2, 4.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 0, 0);
+    controls.enableDamping = true;
+
+    // ───────── Lighting ─────────
+    scene.add(new THREE.AmbientLight(0x1a1a22, 0.6));
+    const key = new THREE.DirectionalLight(0xffffff, 1.0);
+    key.position.set(4, 6, 3);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0x4477ff, 0.4);
+    rim.position.set(-4, 2, -3);
+    scene.add(rim);
+
+    // Optional ground grid for scale reference.
+    const grid = new THREE.GridHelper(8, 16, 0x224488, 0x112244);
+    grid.position.y = -outerR - 0.05;
+    scene.add(grid);
+
+    // ───────── The pawn (root group) ─────────
+    // World orientation: wheel spin axis = +X (so rolling is rotation.x).
+    // The two tires are spaced along X; the sphere sits at origin.
+    const pawn = new THREE.Group();
+    scene.add(pawn);
+
+    // ───────── One tire (torus + tread bars + sidewall ring) ─────────
+    // `side` = +1 for right tire (positive X), -1 for left tire. Used to
+    // place the sidewall ring on the *outer* face (facing away from the
+    // sphere/gap) and to put the tire center at the correct X.
+    function createTire(side) {
+      const tireGroup = new THREE.Group();
+      tireGroup.position.x = side * (tireWidth / 2 + gap / 2); // ±0.4
+
+      // Black rubber donut. Torus default axis is Z; we'll rotate so the
+      // axis is world +X, then scale along X to get the desired width.
+      const tireGeo = new THREE.TorusGeometry(majorR, tubeR, 20, 48);
+      const tireMat = new THREE.MeshStandardMaterial({
+        color: 0x0a0a0a,
+        roughness: 0.9,
+        metalness: 0.05,
+      });
+      const tire = new THREE.Mesh(tireGeo, tireMat);
+      tire.rotation.y = Math.PI / 2;
+      tireGroup.add(tire);
+
+      // Tread grooves — thin diagonal slits on the rubber, reading as
+      // "light leaking from cuts" rather than raised bumps. Key moves
+      // vs. the first pass (raised bars):
+      //   - MeshBasicMaterial — constant-brightness glow, no specular
+      //     bumps; feels like a seam of light, not a lit prop.
+      //   - Very thin radially (0.005) — flush with the tire surface.
+      //   - Narrow tangentially (0.03) — reads as a slit, not a bar.
+      //   - Diagonal tilt (+20° around the tire's local radial axis)
+      //     gives the classic water-channel tread look.
+      //   - Higher count (36 around the tire) for a denser, more
+      //     tire-like rhythm.
+      // Plus a single circumferential center groove (a thin torus ring
+      // running around the middle of the tread) — the "longitudinal
+      // channel" on most real tires.
+      const grooveCount = 36;
+      const grooveMat = new THREE.MeshBasicMaterial({
+        color: 0xff3030,
+        transparent: true,
+        opacity: 0.85,
+      });
+      // Box dims: X = along tire width (groove length), Y = radial
+      // (height), Z = tangential (groove width). Tangential width is
+      // what the camera reads as "line thickness"; keeping it small
+      // sells the "cut in the rubber" feel rather than "ridge on top."
+      const grooveGeo = new THREE.BoxGeometry(tireWidth * 0.9, 0.004, 0.015);
+      const radialAxis = new THREE.Vector3(1, 0, 0);
+      const tiltAxis = new THREE.Vector3(0, 1, 0);
+      const tiltRad = 0.35; // ~20° diagonal lean
+      for (let i = 0; i < grooveCount; i++) {
+        const theta = (i / grooveCount) * Math.PI * 2;
+        const g = new THREE.Mesh(grooveGeo, grooveMat);
+        const r = outerR + 0.004; // nudge above surface to avoid z-fight
+        g.position.set(0, r * Math.cos(theta), r * Math.sin(theta));
+        // Compose rotations via quaternion: tilt first (around local Y,
+        // which maps to radial outward after the spin), then spin around
+        // the world X axis by θ to place the groove on the rim. Doing
+        // this via Euler rotation.x + rotation.y gets the order wrong
+        // (Euler XYZ applies Y after X), so the tilt would be in the
+        // wrong frame.
+        const tiltQ = new THREE.Quaternion().setFromAxisAngle(tiltAxis, tiltRad);
+        const spinQ = new THREE.Quaternion().setFromAxisAngle(radialAxis, theta);
+        g.quaternion.copy(spinQ).multiply(tiltQ);
+        tireGroup.add(g);
+      }
+      // Center circumferential groove — a thin emissive ring around the
+      // middle of the tread. Sells the "real tire" silhouette and helps
+      // the eye read the diagonal grooves as branching off a main channel.
+      const centerGrooveGeo = new THREE.TorusGeometry(outerR + 0.003, 0.004, 6, 80);
+      const centerGroove = new THREE.Mesh(centerGrooveGeo, grooveMat);
+      centerGroove.rotation.y = Math.PI / 2;
+      tireGroup.add(centerGroove);
+
+      // Sidewall blue lines — two thin concentric rings on the OUTER
+      // sidewall of each tire (the face away from the central sphere).
+      // The earlier "incomplete circle" artifacts on this face were
+      // caused by the oval-scaled torus clipping the rings at certain
+      // angles; now that the tire has a proper circular cross-section,
+      // the outer-face rings read as clean full circles.
+      //   - Inner ring at radius 0.85 (just outside the hub hole).
+      //   - Outer ring at radius 1.15 (just inside the tread).
+      // MeshBasicMaterial → constant-brightness glyph; the thin tube
+      // radius keeps them reading as drawn lines, not piped rings.
+      const sidewallMat = new THREE.MeshBasicMaterial({
+        color: neonBlue,
+        transparent: true,
+        opacity: 0.95,
+      });
+      const ringRadii = [innerR + 0.10, outerR - 0.10]; // 0.85 and 1.15
+      // Outer face of this tire: local x has the SAME sign as the tire's
+      // own position sign (right tire outer face = local +tireWidth/2,
+      // left tire outer face = local -tireWidth/2). A bigger offset
+      // (0.01 instead of 0.002) keeps the rings clear of any sub-pixel
+      // z-fight with the rubber at the sidewall edge.
+      const outerFaceX = side * (tireWidth / 2 + 0.01);
+      for (const ringR of ringRadii) {
+        const ringGeo = new THREE.TorusGeometry(ringR, 0.018, 8, 64);
+        const ring = new THREE.Mesh(ringGeo, sidewallMat);
+        ring.rotation.y = Math.PI / 2; // torus axis Z → tire axis X
+        ring.position.x = outerFaceX;
+        tireGroup.add(ring);
+      }
+
+      return tireGroup;
+    }
+
+    const leftTire = createTire(-1);
+    const rightTire = createTire(+1);
+    pawn.add(leftTire, rightTire);
+
+    // ───────── Central transparent sphere ─────────
+    // MeshPhysicalMaterial with transmission gives a glassy "bubble" look
+    // without fully invisibility — the spokes and the far tire remain
+    // legible through it, which is the whole point of making it transparent.
+    const sphereGeo = new THREE.SphereGeometry(sphereR, 48, 32);
+    const sphereMat = new THREE.MeshPhysicalMaterial({
+      // Darker base tint — mixes a bit of black into the previously
+      // pale-cyan glass so the sphere reads as smoky rather than bright.
+      // Transmission still lets the interior show through; the tint
+      // just cools what's visible behind the surface.
+      color: 0x2a3640,
+      roughness: 0.05,
+      metalness: 0.0,
+      transmission: 0.9,
+      thickness: 0.3,
+      ior: 1.35,
+      transparent: true,
+      opacity: 0.35,
+      clearcoat: 1,
+      // Inner glow tied to the pawn's shared neon-blue. Because the
+      // sphere is translucent, even a modest emissiveIntensity reads
+      // as "lit from within" rather than as a surface tint.
+      emissive: neonBlue,
+      emissiveIntensity: sphereGlow,
+    });
+    const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+    pawn.add(sphere);
+
+    // ───────── Red glowing spokes ─────────
+    // Fan-pattern: each spoke runs from a point on the sphere surface
+    // (in the direction of the target rim point) out to the inner rim
+    // of the target tire. That gives the mix of axial + radial direction
+    // that reads as "bicycle spokes" — the ones going to the left tire
+    // all lean left, the ones going to the right all lean right.
+    const spokeMat = new THREE.MeshStandardMaterial({
+      color: 0x440000,
+      emissive: 0xff2020,
+      emissiveIntensity: 1.8,
+      roughness: 0.5,
+      metalness: 0.1,
+    });
+
+    function addSpokes(tireCenterX, count) {
+      for (let i = 0; i < count; i++) {
+        const theta = (i / count) * Math.PI * 2;
+        // Rim attachment: on the inner rubber edge of the target tire.
+        const rim = new THREE.Vector3(
+          tireCenterX,
+          innerR * Math.cos(theta),
+          innerR * Math.sin(theta),
+        );
+        // Sphere attachment: along the same direction from origin,
+        // 0.45 units out — so the spoke appears to emerge from the
+        // sphere surface rather than float off it.
+        const dirFromOrigin = rim.clone().normalize();
+        const hub = dirFromOrigin.clone().multiplyScalar(sphereR);
+        const len = rim.distanceTo(hub);
+        const mid = rim.clone().add(hub).multiplyScalar(0.5);
+        const dir = rim.clone().sub(hub).normalize();
+
+        const spokeGeo = new THREE.CylinderGeometry(0.018, 0.018, len, 8);
+        const spoke = new THREE.Mesh(spokeGeo, spokeMat);
+        spoke.position.copy(mid);
+        // Cylinder default axis is Y; rotate so Y aligns with spoke dir.
+        spoke.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        pawn.add(spoke);
+      }
+    }
+    addSpokes(-(tireWidth / 2 + gap / 2), 14); // left tire
+    addSpokes(+(tireWidth / 2 + gap / 2), 14); // right tire
+
+    // ───────── Blue glow in the 0.4cm gap ─────────
+    // Two concentric cylindrical surfaces in the gap width: one at
+    // innerR (visible through the tire hole as a "core glow") and a
+    // very thin bright rim at outerR so the gap reads as a glowing
+    // band when viewed from the side. Both use MeshBasicMaterial for
+    // constant brightness regardless of lighting.
+    const gapCoreGeo = new THREE.CylinderGeometry(innerR, innerR, gap, 48, 1, true);
+    const gapCoreMat = new THREE.MeshBasicMaterial({
+      color: 0x3388ff,
+      transparent: true,
+      opacity: 0.35,
+      side: THREE.DoubleSide,
+    });
+    const gapCore = new THREE.Mesh(gapCoreGeo, gapCoreMat);
+    // Cylinder default axis is Y; rotate to align with X (the wheel axis).
+    gapCore.rotation.z = Math.PI / 2;
+    pawn.add(gapCore);
+
+    // A thin outer "rim ring" at outerR filling the gap — this is what
+    // you see from the side profile: a thin neon band sandwiched
+    // between the two black tires.
+    const gapRimGeo = new THREE.CylinderGeometry(outerR * 1.003, outerR * 1.003, gap * 0.55, 48, 1, true);
+    const gapRimMat = new THREE.MeshBasicMaterial({
+      color: 0x66aaff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    });
+    const gapRim = new THREE.Mesh(gapRimGeo, gapRimMat);
+    gapRim.rotation.z = Math.PI / 2;
+    pawn.add(gapRim);
+
+    // ───────── Animation / UI ─────────
+    let rolling = false;
+    const rollEl = document.getElementById('toggle-roll');
+    rollEl.addEventListener('change', () => { rolling = rollEl.checked; });
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyR') {
+        rolling = !rolling;
+        rollEl.checked = rolling;
+      }
+    });
+    const gridEl = document.getElementById('toggle-ground');
+    gridEl.addEventListener('change', () => { grid.visible = gridEl.checked; });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      // Roll around the wheel's axis (X). 1.5 rad/s feels like "jogging."
+      if (rolling) pawn.rotation.x += 0.025;
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>

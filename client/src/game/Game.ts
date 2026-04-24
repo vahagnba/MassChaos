@@ -312,7 +312,10 @@ export class Game {
     const vx = this.playerState.velocity.x;
     const vy = this.playerState.velocity.y;
     const speed = Math.hypot(vx, vy);
-    this.playerMesh.tire.rotation.z -= (speed * dt) / gameConfig.playerRadius;
+    // Rolling animation. The per-pawn-impl `roll()` picks the right
+    // rotation axis internally; Game.ts stays impl-agnostic so both
+    // classic and dual pawns share this codepath.
+    this.playerMesh.roll(-(speed * dt) / gameConfig.playerRadius);
 
     // 5) Trail + camera follow.
     //    Trail skipped during respawn: position is pinned, so trail.update

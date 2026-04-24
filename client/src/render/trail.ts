@@ -134,7 +134,11 @@ export class Trail {
    * @param nowSec  Clock.elapsedTime — used as absolute timestamp.
    */
   update(pos: Vec2, nowSec: number): void {
-    const y = 0.05; // slightly above arena floor for visibility
+    // Trail y must clear the arena edge ring — that torus is centered at
+    // y=0.012 with tube 0.06, so its upper extent is ~0.072. Leaving a
+    // small margin above so the ribbon doesn't flicker through the ring
+    // when the pawn travels near the rim.
+    const y = 0.1;
 
     // Clamp the sample onto the arena disk. The trail is tire tracks on the
     // platform — it should never render past the edge, otherwise a brief
