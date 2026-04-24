@@ -28,6 +28,7 @@ import { OrbitCamera } from '../render/OrbitCamera';
 import { addLights } from '../render/lights';
 import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
 import { Trail } from '../render/trail';
+import { PawnShatterVfx } from '../render/pawnShatterVfx';
 import { ItemRenderer } from '../render/itemRenderer';
 import { HUD } from '../ui/hud';
 import { Radar } from '../ui/radar';
@@ -50,6 +51,7 @@ export class Game {
   private orbitCamera: OrbitCamera;
   private playerMesh: PlayerMeshHandles;
   private trail: Trail;
+  private pawnVfx!: PawnShatterVfx; // set in constructor (after scene exists)
   private itemRenderer: ItemRenderer;
   private hud: HUD;
   private radar: Radar;
@@ -135,6 +137,11 @@ export class Game {
     // Item renderer manages the lifecycle of item meshes from state.items.
     // Meshes parent under arenaGroup so they tilt with the arena.
     this.itemRenderer = new ItemRenderer(this.arenaGroup);
+
+    // Pawn shatter VFX — parented to the world scene (NOT arenaGroup)
+    // so fragments fly in straight world-space lines and don't follow
+    // the arena's tilt after the pawn has fallen off.
+    this.pawnVfx = new PawnShatterVfx(this.scene);
 
     // HUD owns the round/score/carry DOM overlay. No scene attachment —
     // it writes directly to the cached elements in index.html. Safe to
@@ -223,6 +230,7 @@ export class Game {
     //     divergence to reconcile. `justRespawned` fires on the single frame
     //     the teleport lands, so we can clear the trail exactly once.
     const isRespawning = myRespawnTicks > 0;
+    const justFell = !this.wasRespawning && isRespawning;
     const justRespawned = this.wasRespawning && !isRespawning;
     this.wasRespawning = isRespawning;
     if (isRespawning || justRespawned) {
@@ -231,15 +239,28 @@ export class Game {
       this.playerState.velocity.x = 0;
       this.playerState.velocity.y = 0;
     }
+    if (justFell) {
+      // Shatter VFX at the last on-arena position. Use the local
+      // playerState (which we just synced to server coords above) so
+      // the fragments spawn where the pawn was visibly standing the
+      // frame before the fall, not at the server's clamped value. Read
+      // player color from the server state — falls back to the default
+      // team color if state isn't fully populated yet.
+      let myColor: string = gameConfig.teamColors[0];
+      if (this.room?.state?.players) {
+        const me = this.room.state.players.get(this.room.sessionId);
+        if (me && me.color) myColor = me.color;
+      }
+      this.pawnVfx.spawn(myServerX, myServerZ, myColor);
+    }
     if (justRespawned) {
       // Drop the fall-spot samples so the first post-respawn trail.update
       // doesn't stitch a ribbon across the arena.
       this.trail.clear();
     }
-    // Mesh visibility follows respawn state every frame. Option A from the
-    // design discussion: fully hide the pawn during the 2s delay. Falling-
-    // visual polish (explode/shatter) would replace this single line with
-    // a small VFX driver — the gate itself stays here.
+    // Mesh visibility follows respawn state every frame. Pawn hard-
+    // vanishes; the shatter VFX above visually bridges the gap so it
+    // reads as breaking apart, not popping out.
     this.playerMesh.group.visible = !isRespawning;
 
     // 2) Pick the rotation angle to apply to input before integration.
@@ -363,6 +384,11 @@ export class Game {
     // Meshes themselves are created/destroyed via onAdd/onRemove wired in
     // attachRoom — this call is just per-frame position tracking.
     this.itemRenderer.update();
+
+    // Advance the pawn shatter particles. No-op when no particles are
+    // active; cheap under all conditions since active count is ≤ 8 for
+    // the duration of a fall.
+    this.pawnVfx.update(dt);
 
     // HUD: phase text, scoreboard, carry indicator. Pure state reader,
     // writes DOM text only. Safe even before the Colyseus room attaches

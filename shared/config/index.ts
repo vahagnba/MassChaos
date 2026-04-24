@@ -243,6 +243,18 @@ export const gameConfig = {
   // with the M key; see client/src/debug/debugFlags.ts.
   cameraRelativeMovement: true,
 
+  // ───── Edge grid wall (decorative) ─────
+  // Transparent vertical grid at the arena rim with 45°/-45° crossed
+  // lines. Matches the edge ring color; sits on top of the red ring.
+  // Player remains visible through it.
+  // Height. Was 0.7 (≈ pawn top); doubled to 1.4 so the fence reads as
+  // a clear arena boundary rather than a low curb.
+  edgeGridHeight: 1.4,
+  // Overall material opacity — lower = more see-through. Bumped 0.35 → 0.45.
+  edgeGridOpacity: 0.45,
+  // World-space size of one grid cell. Smaller = denser grid.
+  edgeGridCellSize: 0.35,
+
   // ───── Radar ─────
   // Square canvas; read once at HUD start so resizing requires a reload
   // (intentional — no resize handling needed). Tune to taste.

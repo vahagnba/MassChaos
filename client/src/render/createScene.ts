@@ -234,6 +234,66 @@ export function createScene(): {
   edgeRing.position.y = 0.012;
   arenaGroup.add(edgeRing);
 
+  // ───── Edge grid wall (decorative, semi-transparent) ─────
+  // Open-ended cylinder at the arena rim showing a 45°/-45° crossed
+  // grid pattern — a neon chainlink fence around the arena. Matches the
+  // red edge ring color and sits just above it so the two read as
+  // "ground-level boundary + rising grid." Transparency keeps the
+  // opposite-side player visible through the far wall.
+  //
+  // Pattern is a canvas texture (one X per cell) with RepeatWrapping
+  // so cells repeat around the circumference. Per-instance thickness /
+  // spacing comes from gameConfig (edgeGridHeight, edgeGridOpacity,
+  // edgeGridCellSize).
+  const edgeGridCanvas = document.createElement('canvas');
+  edgeGridCanvas.width = 64;
+  edgeGridCanvas.height = 64;
+  const egCtx = edgeGridCanvas.getContext('2d')!;
+  egCtx.clearRect(0, 0, 64, 64);
+  // Full-alpha line color — material.opacity controls the overall
+  // transparency of the wall, keeping lines themselves crisp.
+  egCtx.strokeStyle = '#ff2244';
+  egCtx.lineWidth = 1.5;
+  // One X per cell — diagonals from corner to corner. Adjacent cells'
+  // diagonals connect at the shared corners → continuous grid when
+  // repeated across the cylinder.
+  egCtx.beginPath();
+  egCtx.moveTo(0, 0);
+  egCtx.lineTo(64, 64);
+  egCtx.moveTo(64, 0);
+  egCtx.lineTo(0, 64);
+  egCtx.stroke();
+
+  const edgeGridTex = new THREE.CanvasTexture(edgeGridCanvas);
+  edgeGridTex.wrapS = THREE.RepeatWrapping;
+  edgeGridTex.wrapT = THREE.ClampToEdgeWrapping;
+  // Repeat counts so cells are edgeGridCellSize world units square.
+  const circumference = 2 * Math.PI * gameConfig.arenaRadius;
+  const repeatX = Math.max(1, Math.round(circumference / gameConfig.edgeGridCellSize));
+  const repeatY = Math.max(1, Math.round(gameConfig.edgeGridHeight / gameConfig.edgeGridCellSize));
+  edgeGridTex.repeat.set(repeatX, repeatY);
+
+  const edgeGridGeo = new THREE.CylinderGeometry(
+    gameConfig.arenaRadius,
+    gameConfig.arenaRadius,
+    gameConfig.edgeGridHeight,
+    96,  // radial segments — keep the cylinder silhouette smooth
+    1,
+    true, // open-ended, no top/bottom caps
+  );
+  const edgeGridMat = new THREE.MeshBasicMaterial({
+    map: edgeGridTex,
+    transparent: true,
+    opacity: gameConfig.edgeGridOpacity,
+    side: THREE.DoubleSide, // visible from inside and outside the arena
+    depthWrite: false,      // don't occlude the player standing inside
+  });
+  const edgeGrid = new THREE.Mesh(edgeGridGeo, edgeGridMat);
+  // Bottom of the cylinder sits at y = 0 (arena top surface), so center
+  // the mesh vertically at height/2.
+  edgeGrid.position.y = gameConfig.edgeGridHeight / 2;
+  arenaGroup.add(edgeGrid);
+
   // ───── Horizon reference ring (NOT in arenaGroup) ─────
   // Stays level regardless of arena tilt. When the arena is flat, this
   // ring and the red edge ring appear concentric. When tilted, the red
