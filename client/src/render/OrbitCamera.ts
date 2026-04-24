@@ -105,14 +105,36 @@ export class OrbitCamera {
     //   yaw rotates the horizontal component around the player.
     const horiz = this.currentDistance * Math.cos(this.pitchRad);
     const vert = this.currentDistance * Math.sin(this.pitchRad);
+
+    // Screen-left shift. The HUD radar sits bottom-left, so shifting the
+    // lookAt target (and camera position by the same delta) in the
+    // camera's world-space "left" direction translates the whole rendered
+    // view right on screen — the arena visually recenters in the free
+    // space to the right of the radar.
+    //
+    // Camera-forward (horizontal) = (-sin yaw, -cos yaw). Taking its
+    // perpendicular in world XZ gives right = (cos yaw, -sin yaw), and
+    // left = (-cos yaw, sin yaw). Multiplying by the config offset
+    // produces a fixed-magnitude world-space translation that rotates
+    // with the camera yaw — always "screen left," never wobbling as the
+    // player orbits the camera.
+    //
+    // Shifting BOTH the camera position and the lookAt target by the
+    // same vector preserves the relative geometry (same forward, same
+    // framing), only the world-space origin of the pair moves.
+    const offset = gameConfig.cameraLookOffsetWorld;
+    const leftX = -Math.cos(this.currentYaw) * offset;
+    const leftZ = Math.sin(this.currentYaw) * offset;
+
     this.camera.position.set(
-      playerPos.x + horiz * Math.sin(this.currentYaw),
+      playerPos.x + horiz * Math.sin(this.currentYaw) + leftX,
       vert,
-      playerPos.y + horiz * Math.cos(this.currentYaw),
+      playerPos.y + horiz * Math.cos(this.currentYaw) + leftZ,
     );
     // Look slightly above the floor so the pawn sits in the middle of the
-    // frame rather than at the bottom edge.
-    this.camera.lookAt(playerPos.x, 0.5, playerPos.y);
+    // frame rather than at the bottom edge. Same leftX/leftZ offset as
+    // the position — see note above.
+    this.camera.lookAt(playerPos.x + leftX, 0.5, playerPos.y + leftZ);
   }
 
   /** Current (smoothed) yaw in radians — for the debug overlay. */

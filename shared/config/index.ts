@@ -169,6 +169,12 @@ export const gameConfig = {
   cameraMaxDistance: 20,
   // Lerp factor for camera smoothing.
   cameraDamping: 0.1,
+  // Shift the camera's lookAt target LEFT in camera-local world units so
+  // the 3D arena visually drifts right on screen. Compensates for the
+  // bottom-left radar so the gameplay focal point stays near visual
+  // center. Rotates with the camera yaw, so the shift is always "screen
+  // left" regardless of orbit angle. Set to 0 to disable.
+  cameraLookOffsetWorld: 1.5,
 
   // ───── Multiplayer / modes ─────
   supportedModes: ['1v1', '2v2', '3v3', 'ffa'] as const,
@@ -202,6 +208,19 @@ export const gameConfig = {
   // is world-space (W = world-north regardless of camera). Toggle at runtime
   // with the M key; see client/src/debug/debugFlags.ts.
   cameraRelativeMovement: true,
+
+  // ───── Radar ─────
+  // Square canvas; read once at HUD start so resizing requires a reload
+  // (intentional — no resize handling needed). Tune to taste.
+  radarSizePx: 240,
+  // Inner padding between the canvas edge and the arena outline so the
+  // ring + dots at the rim don't clip against the canvas border.
+  radarMarginPx: 8,
+  // Alpha multipliers. Background stays mostly transparent so the radar
+  // never hides the 3D arena even when the user zooms in — player can
+  // read the radar without it becoming an opaque overlay.
+  radarBgAlpha: 0.2,
+  radarTintAlphaMax: 0.5, // peak tint opacity when the arena is at max tilt
 
   // ───── Debug / visuals ─────
   debugDefault: false,

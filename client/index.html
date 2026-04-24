@@ -105,6 +105,19 @@
     }
     #hud-carry.hidden,
     #hud-center.hidden { display: none; }
+    /* Radar — bottom-left, transparent so it never obscures the 3D arena
+       when the camera zooms in. Size is driven by config at startup
+       (Radar sets the canvas width/height attributes); this rule only
+       positions and decorates it. `pointer-events: none` prevents it
+       from stealing mouse input from the canvas behind. */
+    #radar {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      z-index: 100;
+      pointer-events: none;
+      border-radius: 4px;
+    }
   </style>
 </head>
 <body>
@@ -113,6 +126,7 @@
   <div id="hud-center" class="hidden"></div>
   <div id="hud-scores"></div>
   <div id="hud-carry" class="hidden"></div>
+  <canvas id="radar"></canvas>
   <script type="module" src="/src/app/main.ts"></script>
 </body>
 </html>

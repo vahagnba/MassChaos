@@ -30,6 +30,7 @@ import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
 import { Trail } from '../render/trail';
 import { ItemRenderer } from '../render/itemRenderer';
 import { HUD } from '../ui/hud';
+import { Radar } from '../ui/radar';
 import { updateDebugOverlay } from '../debug/debugOverlay';
 import { debugFlags } from '../debug/debugFlags';
 import { PlayerVectorsDebug } from '../debug/playerVectors';
@@ -51,6 +52,7 @@ export class Game {
   private trail: Trail;
   private itemRenderer: ItemRenderer;
   private hud: HUD;
+  private radar: Radar;
   private vectorsDebug: PlayerVectorsDebug;
   private arenaDebug: ArenaVectorsDebug;
   private clock = new THREE.Clock();
@@ -139,6 +141,11 @@ export class Game {
     // construct pre-attachRoom; update() no-ops without a room.
     this.hud = new HUD();
 
+    // Radar (bottom-left minimap). Reads canvas from index.html, sizes
+    // via config at construction. Transparent so zoomed-in 3D views
+    // aren't obscured.
+    this.radar = new Radar();
+
     // Q → drop all carried items. Server-authoritative: we just send the
     // intent, the server does the state mutation (items back to 'idle' at
     // the player's current position). No-op while in home because auto-
@@ -167,6 +174,9 @@ export class Game {
     this.itemRenderer.attachRoom(room);
     // HUD wires its onRemove listener for the scoreboard row cleanup.
     this.hud.attachRoom(room);
+    // Radar just stores the room ref — it reads the state map each
+    // frame from update(), no listeners needed.
+    this.radar.attachRoom(room);
   }
 
   private loop = (): void => {
@@ -355,6 +365,10 @@ export class Game {
     // writes DOM text only. Safe even before the Colyseus room attaches
     // (self-guarded inside).
     this.hud.update();
+
+    // Radar: 2D minimap redraw. Also a pure state reader, writes only
+    // to the radar canvas. Self-guarded on room attachment.
+    this.radar.update();
 
     // 5c) Network send. Day 3 stopgap: push local position to server at the
     //     server tick rate. Day 4 will replace this with input + reconcile.
