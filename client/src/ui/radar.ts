@@ -45,7 +45,9 @@ export class Radar {
   // Cached at construction — the whole draw loop is written against these.
   private readonly size: number;
   private readonly center: number;
-  private readonly pxPerWorld: number;
+  // pxPerWorld is the canvas-pixels-per-world-unit factor. Recomputed
+  // whenever the arena resizes via rescale() — instance field, not const.
+  private pxPerWorld: number;
 
   constructor() {
     this.canvas = document.getElementById('radar') as HTMLCanvasElement;
@@ -56,12 +58,26 @@ export class Radar {
     this.canvas.height = this.size;
     this.ctx = this.canvas.getContext('2d')!;
     this.center = this.size / 2;
-    // Use fallRadius (not arenaRadius) as the outer world bound so the
-    // brief edge-overshoot grace window between arenaRadius and
-    // fallRadius is still visible on the radar — players can see
+    // Seed pxPerWorld from the N=2 arena (base + grace). The first
+    // server-broadcast fallRadius will overwrite this via rescale() when
+    // Game.ts wires the resize listener — until then the radar reads as
+    // if the arena were base-sized, which is also what the scene shows.
+    this.pxPerWorld = this.computePxPerWorld(
+      gameConfig.arenaRadiusBase + gameConfig.fallGraceMargin,
+    );
+  }
+
+  private computePxPerWorld(fallRadius: number): number {
+    // fallRadius (not arenaRadius) is the outer world bound so the brief
+    // edge-overshoot grace window stays visible — players can see
     // themselves tip off the edge before the respawn triggers.
-    this.pxPerWorld =
-      (this.size / 2 - gameConfig.radarMarginPx) / gameConfig.fallRadius;
+    return (this.size / 2 - gameConfig.radarMarginPx) / fallRadius;
+  }
+
+  /** Update the radar's world-to-pixel scale to match a new arena size.
+   *  Called by Game.ts when the server broadcasts a per-round resize. */
+  rescale(newFallRadius: number): void {
+    this.pxPerWorld = this.computePxPerWorld(newFallRadius);
   }
 
   attachRoom(room: Room<NetworkState>): void {
@@ -76,8 +92,16 @@ export class Radar {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.size, this.size);
 
-    const arenaR = gameConfig.arenaRadius * this.pxPerWorld;
-    const homeR = gameConfig.homeRadius * this.pxPerWorld;
+    // Read per-round arena dimensions from network state. Fall back to the
+    // N=2 base values during the brief window after join when the schema
+    // exists but startRound() hasn't written the live values yet.
+    const arenaRadiusWorld = state.arena?.radius || gameConfig.arenaRadiusBase;
+    const homeRadiusWorld =
+      state.arena?.homeRadius ||
+      gameConfig.arenaRadiusBase * gameConfig.homeRadiusFraction;
+
+    const arenaR = arenaRadiusWorld * this.pxPerWorld;
+    const homeR = homeRadiusWorld * this.pxPerWorld;
 
     // Read arena tilt fields defensively — on the first few frames after
     // joining, the schema exists but fields may still be at defaults.
@@ -88,12 +112,12 @@ export class Radar {
     this.drawBackground(arenaR);
     this.drawTiltFill(arenaR, tiltDirX, tiltDirZ, tiltAngle);
     this.drawReferenceRing(arenaR);
-    this.drawTiltIndicator(arenaR, tiltDirX, tiltDirZ, tiltAngle);
+    this.drawTiltIndicator(arenaR, arenaRadiusWorld, tiltDirX, tiltDirZ, tiltAngle);
     // Tilt vector draws AFTER the indicator ring but under the home/
     // items/players so data dots stay readable on top of it. The
     // vector's tip by design lands at the center of the offset
     // indicator ring — the two visuals reinforce each other.
-    this.drawTiltVector(tiltDirX, tiltDirZ, tiltAngle);
+    this.drawTiltVector(arenaRadiusWorld, tiltDirX, tiltDirZ, tiltAngle);
     this.drawHomeRing(homeR);
     this.drawItems(state);
     this.drawPlayers(state, mySid);
@@ -177,11 +201,12 @@ export class Radar {
    *  magnitude readable at a glance. */
   private drawTiltIndicator(
     arenaR: number,
+    arenaRadiusWorld: number,
     tiltDirX: number,
     tiltDirZ: number,
     tiltAngle: number,
   ): void {
-    const offsetWorld = gameConfig.arenaRadius * Math.sin(tiltAngle);
+    const offsetWorld = arenaRadiusWorld * Math.sin(tiltAngle);
     const offsetX = tiltDirX * offsetWorld * this.pxPerWorld;
     const offsetY = tiltDirZ * offsetWorld * this.pxPerWorld;
 
@@ -206,11 +231,12 @@ export class Radar {
    *  (below a tiny threshold) so the radar's center doesn't flicker
    *  with float noise. */
   private drawTiltVector(
+    arenaRadiusWorld: number,
     tiltDirX: number,
     tiltDirZ: number,
     tiltAngle: number,
   ): void {
-    const offsetWorld = gameConfig.arenaRadius * Math.sin(tiltAngle);
+    const offsetWorld = arenaRadiusWorld * Math.sin(tiltAngle);
     const lenPx = offsetWorld * this.pxPerWorld;
     // Below ~2 pixels the arrow is visual noise — hide it. Also skips
     // the degenerate "zero direction" case when the server hasn't

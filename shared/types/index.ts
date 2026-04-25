@@ -39,6 +39,14 @@ export interface Vec2 {
 export interface ArenaState {
   radius: number;
   homeRadius: number;
+  /** radius + fallGraceMargin — beyond this, players fall off. Held on the
+   *  sim state (not derived) so the per-round value flows through fall
+   *  detection without re-deriving from `radius` everywhere. */
+  fallRadius: number;
+  /** Net torque magnitude at which tilt saturates to maxTiltAngleRad. Per-
+   *  round value, scales with arena radius — see arenaSizing.ts. Held
+   *  here so the integrator reads the live value instead of static config. */
+  tiltSaturationTorque: number;
   zoneCount: number;
   maxTiltAngleRad: number;
   /** Unit vector in arena-plane coords pointing downhill. */
@@ -128,8 +136,11 @@ export interface NetworkPlayer {
   respawnTicks: number;
 }
 
-/** Replicated arena tilt fields. See ArenaSchema in server GameRoom for
- *  what each field represents. */
+/** Replicated arena tilt fields + per-round dimensions. See ArenaSchema in
+ *  server GameRoom for what each field represents. The four dimension
+ *  fields (radius / homeRadius / fallRadius / tiltSaturationTorque) are
+ *  computed at each startRound() based on the round's player count and
+ *  drive client geometry rebuilds (see shared/sim/arenaSizing.ts). */
 export interface NetworkArena {
   tiltDirX: number;
   tiltDirY: number;
@@ -138,6 +149,10 @@ export interface NetworkArena {
   angularVelY: number;
   totalTorqueX: number;
   totalTorqueY: number;
+  radius: number;
+  homeRadius: number;
+  fallRadius: number;
+  tiltSaturationTorque: number;
 }
 
 /** Replicated per-item fields. Mirrors ItemSchema in GameRoom.

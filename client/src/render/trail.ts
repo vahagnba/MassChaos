@@ -126,14 +126,37 @@ export class Trail {
       side: THREE.DoubleSide,
     });
     this.mesh = new THREE.Mesh(geo, mat);
+    // Render after the edge-grid wall + zone rings + edge ring. Both the
+    // trail and the edge-grid wall are transparent with depthWrite: false,
+    // so three.js falls back to centroid-distance sorting for draw order.
+    // When the player is at the far rim, the trail's centroid is FURTHER
+    // from the camera than the edge-grid cylinder's centroid (which sits
+    // at the arena origin), so without renderOrder the wall's red grid
+    // lines paint over the trail and read as "missing trail in the top
+    // area." renderOrder=1 forces the trail to draw last, on top of every
+    // arena ornament.
+    this.mesh.renderOrder = 1;
+    // Disable frustum culling. The bounding sphere is computed once at
+    // construction time, when every position is zero — that gives a
+    // zero-radius sphere at the local origin (i.e. the arena center).
+    // THREE then frustum-culls the entire mesh whenever the camera frame
+    // doesn't include the arena origin, even though the actual trail
+    // vertices ARE in view. With cameraLookOffsetWorld shifting the
+    // framing, this manifests as the trail vanishing at specific player
+    // positions (e.g. ~(0, -10.5)). The trail has at most ~240 vertices,
+    // so skipping the cull check costs nothing measurable.
+    this.mesh.frustumCulled = false;
   }
 
   /**
    * Advance the trail one frame.
-   * @param pos     Player position in arena plane (x = world X, y = world Z).
-   * @param nowSec  Clock.elapsedTime — used as absolute timestamp.
+   * @param pos          Player position in arena plane (x = world X, y = world Z).
+   * @param nowSec       Clock.elapsedTime — used as absolute timestamp.
+   * @param arenaRadius  Per-round arena radius from network state. Caller
+   *                     passes the live value so the trail clamp tracks
+   *                     resizes — Trail itself stays free of state coupling.
    */
-  update(pos: Vec2, nowSec: number): void {
+  update(pos: Vec2, nowSec: number, arenaRadius: number): void {
     // Trail y must clear the arena edge ring — that torus is centered at
     // y=0.012 with tube 0.06, so its upper extent is ~0.072. Leaving a
     // small margin above so the ribbon doesn't flicker through the ring
@@ -151,8 +174,8 @@ export class Trail {
     let sampleX = pos.x;
     let sampleZ = pos.y;
     const r = Math.hypot(sampleX, sampleZ);
-    if (r > gameConfig.arenaRadius) {
-      const s = gameConfig.arenaRadius / r;
+    if (r > arenaRadius) {
+      const s = arenaRadius / r;
       sampleX *= s;
       sampleZ *= s;
     }

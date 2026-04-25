@@ -29,6 +29,7 @@ import { Schema, defineTypes, MapSchema } from '@colyseus/schema';
 import { gameConfig } from 'shared/config';
 import { updateArenaTilt, createArenaState, type ArenaBody } from '../sim/arena/ArenaSim';
 import { spawnItems } from '../sim/items/ItemSpawner';
+import { computeArenaDimensions } from 'shared/sim/arenaSizing';
 import {
   processPlayerRespawns,
   processFalls,
@@ -134,6 +135,15 @@ class ArenaSchema extends Schema {
   angularVelY: number = 0;
   totalTorqueX: number = 0;
   totalTorqueY: number = 0;
+  // Per-round dimensions computed by computeArenaDimensions(playerCount, …)
+  // at each startRound(). Replicated so clients rebuild geometry, camera
+  // limits, radar scale, and debug arrow lengths to match. Always written
+  // explicitly each round (even if unchanged) to dodge the Colyseus
+  // default-sync trap (see memory: "Colyseus default-value non-sync").
+  radius: number = 0;
+  homeRadius: number = 0;
+  fallRadius: number = 0;
+  tiltSaturationTorque: number = 0;
 }
 defineTypes(ArenaSchema, {
   tiltDirX: 'float32',
@@ -143,6 +153,10 @@ defineTypes(ArenaSchema, {
   angularVelY: 'float32',
   totalTorqueX: 'float32',
   totalTorqueY: 'float32',
+  radius: 'float32',
+  homeRadius: 'float32',
+  fallRadius: 'float32',
+  tiltSaturationTorque: 'float32',
 });
 
 /** Top-level room state. `players` is keyed by sessionId. `phase` mirrors
@@ -181,12 +195,23 @@ export class GameRoom extends Room<GameState> {
   // Server-side simulation state for the arena tilt integrator. Not
   // replicated directly; the relevant fields are projected onto
   // `state.arena` (the Colyseus schema) each tick.
-  private arenaSim: ArenaState = createArenaState(
-    gameConfig.arenaRadius,
-    gameConfig.homeRadius,
-    gameConfig.itemMasses.length,
-    gameConfig.maxTiltAngleRad,
-  );
+  //
+  // Bootstrapped with N=2 (arenaRadiusBase) defaults so the room has valid
+  // dimensions before the first startRound() fires. Real per-round values
+  // — radius, homeRadius, fallRadius, tiltSaturationTorque — are computed
+  // and written by startRound() based on the actual playerCount.
+  private arenaSim: ArenaState = (() => {
+    const dims = computeArenaDimensions(2, gameConfig);
+    const s = createArenaState(
+      dims.arenaRadius,
+      dims.homeRadius,
+      gameConfig.itemMasses.length,
+      gameConfig.maxTiltAngleRad,
+    );
+    s.fallRadius = dims.fallRadius;
+    s.tiltSaturationTorque = dims.tiltSaturationTorque;
+    return s;
+  })();
 
   // Round phase state machine. Not replicated directly — the phase/
   // phaseEndsAt/winnerId fields on GameState are kept in sync each tick.
@@ -225,7 +250,8 @@ export class GameRoom extends Room<GameState> {
       // overshoot — if we clamped to fallRadius here (as the Day 3 stopgap
       // did), fall detection would never trigger. 3× fallRadius is room
       // for physically plausible frame-overshoot, still bounds torque.
-      const maxAbs = gameConfig.fallRadius * 3;
+      // Reads the per-round value from arenaSim (set in startRound).
+      const maxAbs = this.arenaSim.fallRadius * 3;
       const x = Number.isFinite(message.x) ? Math.max(-maxAbs, Math.min(maxAbs, message.x)) : 0;
       const z = Number.isFinite(message.z) ? Math.max(-maxAbs, Math.min(maxAbs, message.z)) : 0;
       p.x = x;
@@ -303,9 +329,44 @@ export class GameRoom extends Room<GameState> {
 
   /** Clear the items map and repopulate via the balanced spawner.
    *  Called by the state machine on waiting → countdown so players see
-   *  the balanced arena during the countdown window. */
+   *  the balanced arena during the countdown window.
+   *
+   *  Also computes per-round arena dimensions from playerCount (see
+   *  shared/sim/arenaSizing.ts) and writes them to state.arena. The round
+   *  always begins with a flat arena at the new dimensions — invariant. */
   private startRound() {
     this.state.items.clear();
+
+    // ── Per-round dimensions ──
+    // 1. Compute new arena dimensions from current playerCount.
+    const dims = computeArenaDimensions(this.playerCount, gameConfig);
+    // 2. Mutate arenaSim in place — the integrator reads from it.
+    this.arenaSim.radius = dims.arenaRadius;
+    this.arenaSim.homeRadius = dims.homeRadius;
+    this.arenaSim.fallRadius = dims.fallRadius;
+    this.arenaSim.tiltSaturationTorque = dims.tiltSaturationTorque;
+    // 3. Reset tilt state so the round always starts flat. Avoids carrying
+    //    over residual sway from the previous round, and gives the fresh
+    //    item spawn a moment of stillness before play resumes.
+    this.arenaSim.tiltDirection.x = 0;
+    this.arenaSim.tiltDirection.y = 0;
+    this.arenaSim.tiltAngleRad = 0;
+    this.arenaSim.angularVelocity.x = 0;
+    this.arenaSim.angularVelocity.y = 0;
+    this.arenaSim.totalTorque.x = 0;
+    this.arenaSim.totalTorque.y = 0;
+    // 4. Write all four dimensions explicitly to state.arena. Always write
+    //    even if unchanged — Colyseus skips fields whose value matches the
+    //    schema default in the initial snapshot, so explicit writes ensure
+    //    late-joining clients see the live values (memory: "Colyseus
+    //    default-value non-sync"). Tilt fields are mirrored each tick by
+    //    update(), so no need to write them here.
+    const a = this.state.arena;
+    a.radius = dims.arenaRadius;
+    a.homeRadius = dims.homeRadius;
+    a.fallRadius = dims.fallRadius;
+    a.tiltSaturationTorque = dims.tiltSaturationTorque;
+
     // Items-per-zone floor: the game ships with minPlayers=2, so in prod
     // `playerCount >= 2` always and this Math.max is a no-op. The floor
     // exists so a solo dev tester sees a balanced arena — 1 item per zone
@@ -317,8 +378,8 @@ export class GameRoom extends Room<GameState> {
     const items = spawnItems({
       itemsPerZone,
       itemMasses: gameConfig.itemMasses,
-      arenaRadius: gameConfig.arenaRadius,
-      homeRadius: gameConfig.homeRadius,
+      arenaRadius: dims.arenaRadius,
+      homeRadius: dims.homeRadius,
       itemRadius: gameConfig.itemRadius,
     });
     for (const it of items) {
@@ -389,8 +450,17 @@ export class GameRoom extends Room<GameState> {
     //   count in its carrier's mass for this tick's torque.
     this.processRespawns();
     processPlayerRespawns(this.state.players);
-    processFalls(this.state.players, gameConfig, (id, x, z) =>
-      this.dropPlayerItems(id, x, z),
+    // Fall detection uses the per-round fallRadius (arenaSim.fallRadius).
+    // Other config (respawnDelayMs, serverTickRate) is static — pass a
+    // narrow FallDetectionConfig that combines them.
+    processFalls(
+      this.state.players,
+      {
+        fallRadius: this.arenaSim.fallRadius,
+        respawnDelayMs: gameConfig.respawnDelayMs,
+        serverTickRate: gameConfig.serverTickRate,
+      },
+      (id, x, z) => this.dropPlayerItems(id, x, z),
     );
     this.processPickups();
     this.syncCarriedItemPositions();
@@ -418,7 +488,17 @@ export class GameRoom extends Room<GameState> {
       }
     });
 
-    updateArenaTilt(this.arenaSim, bodies, dt, gameConfig);
+    // Arena physics: pass per-round homeRadius + tiltSaturationTorque from
+    // arenaSim so the integrator's saturation scales with the round's
+    // arena size (see shared/sim/arenaSizing.ts and the scale-invariance
+    // proof in tests/unit/arenaScaleInvariance.test.ts).
+    updateArenaTilt(this.arenaSim, bodies, dt, {
+      homeRadius: this.arenaSim.homeRadius,
+      tiltSaturationTorque: this.arenaSim.tiltSaturationTorque,
+      maxTiltAngleRad: gameConfig.maxTiltAngleRad,
+      tiltResponse: gameConfig.tiltResponse,
+      tiltDamping: gameConfig.tiltDamping,
+    });
 
     // Project simulation state onto replicated schema. Clients render from
     // these fields — the sim state itself is server-only.
@@ -509,10 +589,11 @@ export class GameRoom extends Room<GameState> {
     // scatter disk would sit mostly off-arena and rejection sampling
     // would have nothing to land on. Leave enough margin for the largest
     // visual item so even a single-item drop at the edge stays on.
+    const arenaRadius = this.arenaSim.radius;
     const maxVs =
       gameConfig.itemVisualBaseSize +
       Math.max(...gameConfig.itemMasses) * gameConfig.itemVisualMassFactor;
-    const safeCenterR = gameConfig.arenaRadius - maxVs;
+    const safeCenterR = arenaRadius - maxVs;
     const centerDist = Math.hypot(dropX, dropZ);
     if (centerDist > safeCenterR && centerDist > 1e-6) {
       const s = safeCenterR / centerDist;
@@ -537,7 +618,7 @@ export class GameRoom extends Room<GameState> {
     // already placed in THIS drop batch. 10 attempts is plenty for N ≤ 5.
     const placed: { x: number; z: number; r: number }[] = [];
     const totalTicks = this.getTotalLifespanTicks();
-    const arenaMargin = gameConfig.arenaRadius; // items can land anywhere on the disk
+    const arenaMargin = arenaRadius; // items can land anywhere on the disk
     for (const it of carried) {
       const vs = gameConfig.itemVisualBaseSize + it.mass * gameConfig.itemVisualMassFactor;
       let accepted = false;
@@ -578,7 +659,7 @@ export class GameRoom extends Room<GameState> {
       // edge forever until respawn, giving a free tilt bias to one side.
       if (!accepted) {
         const rFallback = Math.hypot(fallbackX, fallbackZ);
-        const maxR = gameConfig.arenaRadius - vs;
+        const maxR = arenaRadius - vs;
         if (rFallback > maxR && rFallback > 1e-6) {
           const s = maxR / rFallback;
           fallbackX *= s;
@@ -640,7 +721,8 @@ export class GameRoom extends Room<GameState> {
    *  carried — no sneaky scoring during countdown or after round end. */
   private processDeliveries(): void {
     if (!isRoundLive(this.roundState.phase)) return;
-    const home2 = gameConfig.homeRadius * gameConfig.homeRadius;
+    const homeR = this.arenaSim.homeRadius;
+    const home2 = homeR * homeR;
     this.state.items.forEach((item) => {
       if (item.state !== 'carried') return;
       const carrier = this.state.players.get(item.carrierId);

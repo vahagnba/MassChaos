@@ -594,6 +594,90 @@ Playable link + short retrospective.
 
 ---
 
+## Dynamic arena sizing — design spec (agreed, not yet implemented)
+
+Goal: arena radius, home radius, and tilt saturation become a function of the
+round's player count, computed at round start. A round restart with a new
+roster automatically resizes everything. **Game feel must be scale-invariant**:
+the same *relative* state (player at "the rim", carrying same mass, others at
+"home") produces the same tilt in radians at any arena size.
+
+### Agreed formulas
+
+```
+N_eff               = max(playerCount, 2)               // floor — solo plays a 2-player arena
+arenaRadius         = arenaRadiusFn(N_eff)              // see "radius dispatcher" below
+homeRadius          = arenaRadius × (3.0 / 14.4)        // ≈ 0.208 of R, keeps home/playable ratio constant
+fallRadius          = arenaRadius + FALL_GRACE_MARGIN   // already derived in config
+tiltSaturationTorque = K × arenaRadius × (1 + (N_eff − 2) × playerCountDramatism)
+                      // K ≈ 2.78  →  preserves today's saturation=40 at R=14.4
+                      // playerCountDramatism = 0 by default → no per-player stability bonus.
+                      //   Raise slightly (e.g. 0.05–0.15) if 6-player rounds feel too unstable.
+```
+
+### Why no `playerCount` factor in `tiltSaturationTorque` by default
+
+The "more players → harder to tip" effect already emerges from the home-zone
+rule (home bodies contribute zero torque) plus the fact that randomly spread
+players' torque vectors mostly cancel. Adding a `playerCount` factor would
+break scale-invariance: a fully-loaded rim solo player should peg the tilt
+the same way at any arena size / room size, given the same *relative* state.
+`playerCountDramatism` is the explicit escape hatch if testing reveals big
+games feel too easy to peg.
+
+### Radius dispatcher — three functions to A/B test in real play
+
+Implement all three in `shared/sim/arenaSizing.ts` (new file). Pick the active
+one via `gameConfig.arenaRadiusMode = 'sqrt' | 'linear' | 'additive'`. Comment
+each with its design intent and the worked-out radii for N = 2..6.
+
+- `sqrt`     — `R = R_base × √(N / 2)`        constant player density (per area)
+- `linear`   — `R = R_base × (N / 2)`         constant player density (per circumference)
+- `additive` — `R = R_base + C × max(N−2, 0)` simple linear, easy to tune per-player
+
+`R_base = 14.4` (today's value, preserved at N=2).
+
+### Touch list (everything that depends on radius)
+
+Server (sim/state owners — most read config live, just need the new dynamic value):
+- `GameRoom.startRound` — compute `arenaRadius`/`homeRadius`/`tiltSaturationTorque`/etc. for this round, write to replicated `ArenaSchema`, rebuild `arenaSim`.
+- `GameRoom.onCreate` — `arenaSim` currently built once with static config; needs to defer to round start (or rebuild on each `startRound`).
+- `ArenaSchema` (in `GameRoom.ts`) — add `radius`, `homeRadius`, `fallRadius`, `tiltSaturationTorque` fields so clients read the active values from state, not config.
+- `ItemSpawner.spawnItems` — already takes `arenaRadius`/`homeRadius` as parameters; just pass the new per-round values.
+
+Client (mostly construction-time consumers — need either rebuild on radius change, or read from replicated state):
+- `client/src/render/createScene.ts` — every arena visual (cylinder, reflector, home decal, zone rings, radial spokes, home torus, edge ring, edge grid, horizon ring) is built at scene construction. Needs a rebuild-on-radius-change path.
+- `client/src/render/OrbitCamera.ts` — `cameraDistance` / `cameraMaxDistance` cached at construction; scale with R (e.g. `cameraMaxDistance ≈ R × 2.1`).
+- `client/src/ui/radar.ts` — `pxPerWorld` cached at construction from `fallRadius`; recompute when radius changes.
+- `client/src/debug/arenaVectors.ts` — **`TILT_ARROW_MAX_LEN` and `TORQUE_ARROW_MAX_LEN` are module-level `const`s** captured at import. Move to instance fields recomputed per-frame (or on radius change). Easy to miss.
+
+Things that should NOT scale with R (physical sizes of game objects, not the world):
+- `pickupRange`, `itemRadius`, `playerRadius`, `playerBaseMass`, item visual sizes, drop scatter constants.
+
+### New config keys to add
+
+```
+arenaRadiusBase: 14.4            // R at N=2 (today's value)
+arenaRadiusMode: 'sqrt'          // dispatcher selector — sqrt | linear | additive
+arenaRadiusLinearPerPlayer: 3.0  // C for 'additive' mode
+homeRadiusFraction: 3.0 / 14.4   // home-to-arena ratio (≈ 0.208)
+tiltSaturationK: 2.78            // K in the saturation formula (preserves today's 40)
+playerCountDramatism: 0          // per-player stability bonus; raise if big games feel too unstable
+```
+
+Architectural decision: replicate the per-round dimensions on `ArenaSchema`
+(server-authoritative, client reads from state). Keeps a single source of
+truth and prevents client/server drift if formulas ever diverge.
+
+### Acceptance criteria
+
+- 2-player round with `R=14.4` reproduces today's feel exactly (regression check).
+- Joining a round with N players resizes the arena, home zone, item layout, camera zoom, radar, and edge geometry — all without code paths that read stale cached values.
+- Scale-invariance check: a player at radial fraction 1.0 (rim) carrying the same mass produces the same tilt in radians for N=2 and N=6.
+- All three radius modes selectable via config; switching modes between rounds works without restart.
+
+---
+
 ## After Day 12 — Best next expansion order
 
 1. Tighten core loop feel: tilt response, carry weight feel, collision

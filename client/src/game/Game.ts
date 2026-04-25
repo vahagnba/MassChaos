@@ -23,7 +23,7 @@
 import * as THREE from 'three';
 import { Room } from 'colyseus.js';
 import { createRenderer } from '../render/createRenderer';
-import { createScene } from '../render/createScene';
+import { ArenaScene } from '../render/createScene';
 import { OrbitCamera } from '../render/OrbitCamera';
 import { addLights } from '../render/lights';
 import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
@@ -46,6 +46,7 @@ import type { NetworkState } from 'shared/types';
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
+  private arenaScene: ArenaScene;
   private scene: THREE.Scene;
   private arenaGroup: THREE.Group;
   private orbitCamera: OrbitCamera;
@@ -58,6 +59,11 @@ export class Game {
   private vectorsDebug: PlayerVectorsDebug;
   private arenaDebug: ArenaVectorsDebug;
   private clock = new THREE.Clock();
+
+  // Last arena radius we've rebuilt to. The schema's radius listener fires
+  // on every snapshot patch; this guards against redundant rebuilds when
+  // the value hasn't actually changed.
+  private currentArenaRadius: number = gameConfig.arenaRadiusBase;
 
   // Network room handle. Null until attachRoom() is called by main.ts after
   // joinOrCreate resolves. The game loop gates all network I/O on this.
@@ -97,9 +103,9 @@ export class Game {
 
   constructor() {
     this.renderer = createRenderer();
-    const sceneData = createScene();
-    this.scene = sceneData.scene;
-    this.arenaGroup = sceneData.arenaGroup;
+    this.arenaScene = new ArenaScene();
+    this.scene = this.arenaScene.scene;
+    this.arenaGroup = this.arenaScene.arenaGroup;
     this.orbitCamera = new OrbitCamera();
     addLights(this.scene);
 
@@ -184,6 +190,66 @@ export class Game {
     // Radar just stores the room ref — it reads the state map each
     // frame from update(), no listeners needed.
     this.radar.attachRoom(room);
+
+    // Per-round arena resize listener. The server broadcasts new
+    // dimensions on every startRound() (see server/src/rooms/GameRoom.ts).
+    // Colyseus's listen('field', cb) fires whenever the schema's `radius`
+    // field changes — including the first time it arrives, which serves
+    // as our "first round dimensions delivered" signal.
+    //
+    // The local `currentArenaRadius` guard avoids rebuilding when the
+    // value hasn't actually changed (e.g. duplicate patches, or two
+    // consecutive rounds at the same player count).
+    const arenaSchema = room.state.arena as unknown as {
+      listen: (field: string, cb: (val: number) => void) => void;
+    };
+    arenaSchema.listen('radius', (newRadius: number) => {
+      if (newRadius <= 0) return; // ignore the schema default
+      if (Math.abs(newRadius - this.currentArenaRadius) < 1e-3) return;
+      this.currentArenaRadius = newRadius;
+      // Read homeRadius / fallRadius alongside — they were written in the
+      // same startRound() tick on the server, so they're already on state.
+      const a = room.state.arena;
+      this.handleArenaResize(newRadius, a.homeRadius, a.fallRadius);
+    });
+
+    // Catch the case where the server already wrote dimensions BEFORE we
+    // attached the listener — common because startRound() fires as soon
+    // as minPlayersToStart=1 is met, and we usually attach after that.
+    // Colyseus listen() only fires on future changes, not the current
+    // value, so we have to check the initial snapshot ourselves.
+    //
+    // The state may not have arrived yet — onStateChange.once gives us
+    // the first patch and we re-check then. If radius already arrived
+    // (synchronous in some Colyseus versions), the immediate check below
+    // catches it.
+    const tryInitialResize = () => {
+      const a = room.state.arena;
+      const r = a?.radius ?? 0;
+      if (r > 0 && Math.abs(r - this.currentArenaRadius) >= 1e-3) {
+        this.currentArenaRadius = r;
+        this.handleArenaResize(r, a.homeRadius, a.fallRadius);
+      }
+    };
+    tryInitialResize();
+    room.onStateChange.once(() => tryInitialResize());
+  }
+
+  /** Apply a per-round arena resize to every visual subsystem. Called from
+   *  the radius listener above. Each subsystem owns its own rescale logic;
+   *  this method just fans out. */
+  private handleArenaResize(
+    arenaRadius: number,
+    homeRadius: number,
+    fallRadius: number,
+  ): void {
+    this.arenaScene.rebuild(arenaRadius, homeRadius);
+    this.orbitCamera.rescale(arenaRadius);
+    this.radar.rescale(fallRadius);
+    this.arenaDebug.rescale(arenaRadius, homeRadius);
+    console.log(
+      `[Game] Arena resized: R=${arenaRadius.toFixed(2)}, homeR=${homeRadius.toFixed(2)}, fallR=${fallRadius.toFixed(2)}`,
+    );
   }
 
   private loop = (): void => {
@@ -348,7 +414,12 @@ export class Game {
     //    camera snaps with it (OrbitCamera reads playerPos directly, no
     //    damping on that input).
     if (!isRespawning) {
-      this.trail.update(p, elapsed);
+      // Trail clamps samples to the arena edge — pass the live per-round
+      // radius from network state with the N=2 base as fallback for the
+      // pre-first-round window.
+      const arenaRadiusForTrail =
+        this.room?.state?.arena?.radius || gameConfig.arenaRadiusBase;
+      this.trail.update(p, elapsed, arenaRadiusForTrail);
     }
     this.orbitCamera.update(p, dt);
 
@@ -515,9 +586,28 @@ export class Game {
       winner = (this.room!.state.winnerId ?? '').slice(0, 4);
     }
 
+    // Per-round arena dimensions sourced from network state. Falls back to
+    // the N=2 base while the first snapshot is still pending.
+    let arenaR: number = gameConfig.arenaRadiusBase;
+    let homeR: number = gameConfig.arenaRadiusBase * gameConfig.homeRadiusFraction;
+    let fallR: number = gameConfig.arenaRadiusBase + gameConfig.fallGraceMargin;
+    let tiltSat: number = gameConfig.tiltSaturationK * gameConfig.arenaRadiusBase;
+    if (this.room?.state?.arena) {
+      const a = this.room.state.arena;
+      if ((a.radius ?? 0) > 0) arenaR = a.radius;
+      if ((a.homeRadius ?? 0) > 0) homeR = a.homeRadius;
+      if ((a.fallRadius ?? 0) > 0) fallR = a.fallRadius;
+      if ((a.tiltSaturationTorque ?? 0) > 0) tiltSat = a.tiltSaturationTorque;
+    }
+
     updateDebugOverlay({
       input: `(${input.x.toFixed(2)}, ${input.y.toFixed(2)})`,
       pos: `(${p.x.toFixed(2)}, ${p.y.toFixed(2)})`,
+      arenaR: arenaR.toFixed(2),
+      homeR: homeR.toFixed(2),
+      fallR: fallR.toFixed(2),
+      tiltSat: tiltSat.toFixed(2),
+      arenaMode: `${gameConfig.arenaRadiusMode} (N=${serverPlayers})`,
       serverPos,
       stateInfo,
       'server.players': `${serverPlayers} (me=${mySid})`,

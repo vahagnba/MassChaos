@@ -150,7 +150,10 @@ export function updateArenaTilt(
 }
 
 /** Convenience: create a fresh ArenaState with zeros.
- *  Used by GameRoom to initialize its server-side sim state on room create. */
+ *  Used by GameRoom to initialize its server-side sim state on room create.
+ *  `fallRadius` and `tiltSaturationTorque` default to derived values from
+ *  the inputs; the caller (typically GameRoom) overwrites them per-round
+ *  based on playerCount via computeArenaDimensions(). */
 export function createArenaState(
   radius: number,
   homeRadius: number,
@@ -160,6 +163,8 @@ export function createArenaState(
   return {
     radius,
     homeRadius,
+    fallRadius: radius,
+    tiltSaturationTorque: 0,
     zoneCount,
     maxTiltAngleRad,
     tiltDirection: { x: 0, y: 0 },

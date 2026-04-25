@@ -48,6 +48,14 @@ export class OrbitCamera {
   private currentDistance: number;
   private readonly pitchRad: number;
 
+  // Zoom limits become per-instance state because the arena can resize at
+  // round start. Static cameraDistance / cameraMinDistance / cameraMaxDistance
+  // values in config are treated as calibrated for arenaRadiusBase (N=2);
+  // rescale() scales them proportionally to the new R.
+  private minDistance: number;
+  private maxDistance: number;
+  private lastArenaRadius: number;
+
   constructor() {
     this.camera = new THREE.PerspectiveCamera(
       60,
@@ -59,12 +67,13 @@ export class OrbitCamera {
     // Pitch is fixed. cameraAngle is degrees above the arena plane.
     this.pitchRad = (gameConfig.cameraAngle * Math.PI) / 180;
 
+    // Seed zoom range from config (calibrated against arenaRadiusBase).
+    this.minDistance = gameConfig.cameraMinDistance;
+    this.maxDistance = gameConfig.cameraMaxDistance;
+    this.lastArenaRadius = gameConfig.arenaRadiusBase;
+
     // Clamp the initial distance into [min, max]. See "Known quirk" above.
-    const d = clamp(
-      gameConfig.cameraDistance,
-      gameConfig.cameraMinDistance,
-      gameConfig.cameraMaxDistance,
-    );
+    const d = clamp(gameConfig.cameraDistance, this.minDistance, this.maxDistance);
     this.targetDistance = d;
     this.currentDistance = d;
 
@@ -72,6 +81,20 @@ export class OrbitCamera {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
     });
+  }
+
+  /** Scale zoom range and current distance to a new arena size. Called by
+   *  Game.ts when the server broadcasts a per-round resize. Preserves the
+   *  player's framing (same fraction-of-arena visible) instead of snapping
+   *  back to default zoom. */
+  rescale(newArenaRadius: number): void {
+    if (newArenaRadius <= 0) return;
+    const ratio = newArenaRadius / this.lastArenaRadius;
+    this.minDistance *= ratio;
+    this.maxDistance *= ratio;
+    this.targetDistance *= ratio;
+    this.currentDistance *= ratio;
+    this.lastArenaRadius = newArenaRadius;
   }
 
   /**
@@ -86,8 +109,8 @@ export class OrbitCamera {
     this.targetYaw += consumeYawDelta() * gameConfig.cameraOrbitSensitivity * ORBIT_PX_TO_RAD;
     this.targetDistance = clamp(
       this.targetDistance + consumeZoomDelta() * gameConfig.cameraZoomSensitivity * ZOOM_PX_TO_UNITS,
-      gameConfig.cameraMinDistance,
-      gameConfig.cameraMaxDistance,
+      this.minDistance,
+      this.maxDistance,
     );
 
     // Lerp current toward target. cameraDamping is "fraction of the gap

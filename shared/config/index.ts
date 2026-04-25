@@ -25,39 +25,59 @@
  *     derived field tracks.
  */
 
-// Arena radius drives several other tunables (fallRadius, eventually
-// camera-distance / item-zones if we make them proportional). Named up
-// here so consumers of the config are reading the authoritative value,
-// not a copy that could drift.
-const ARENA_RADIUS = 14.4;
-// World-unit overshoot past the arena edge before the fall triggers —
-// a tiny visual grace window so the pawn is clearly "off the edge"
-// before respawning. Kept as an absolute value because the visual feel
-// is a consistent "nudge past the lip," not a ratio.
-const FALL_GRACE_MARGIN = 0.3;
-
 export const gameConfig = {
-  // ───── Arena ─────
-  // Disk radius in world units. Anything past `fallRadius` is "off the edge".
-  // Was 12 originally; bumped +20% to 14.4 for visual scale + more room to
-  // maneuver at higher player counts. Sourced from ARENA_RADIUS above so
-  // fallRadius stays in sync automatically.
-  arenaRadius: ARENA_RADIUS,
-  // Radius of the mass-neutral home zone at the center. Items/players inside
-  // this circle do NOT contribute to balance torque (see GAME_STRUCTURE §8).
-  homeRadius: 3.0,
+  // ───── Arena (dynamic per-round sizing — see dynamic_arena_resize.md) ─────
+  //
+  // Per-round dimensions (arenaRadius, homeRadius, fallRadius,
+  // tiltSaturationTorque) are computed at startRound() by
+  // shared/sim/arenaSizing.computeArenaDimensions(playerCount, ...) and
+  // replicated on the ArenaSchema. Consumers read those from network state.
+  // The keys below are the inputs to that calculation, not the live values.
+
+  // Base arena radius — what R is at N=2. Bumped from 14.4 → 18.0 because
+  // 14.4 felt small in playtests. Today's tiltSaturationTorque (40) was
+  // calibrated against R=14.4; with the new scale-invariant formula
+  // (K × R × …), saturation auto-rebases to ~50 at R=18.
+  arenaRadiusBase: 18.0,
+
+  // Selects which sizing function to use at startRound(). A/B all three
+  // in real play before picking. Change here and restart the server.
+  //   'sqrt'     — constant player density per area    (gentle growth)
+  //   'linear'   — constant density per circumference  (aggressive growth)
+  //   'additive' — R = base + C × (N − 2)              (smooth, easy to tune)
+  arenaRadiusMode: 'sqrt' as 'sqrt' | 'linear' | 'additive',
+
+  // For 'additive' mode only: world units added per player above N=2.
+  arenaRadiusLinearPerPlayer: 3.0,
+
+  // Home zone as fraction of arena radius. Keeps the home/playable ratio
+  // constant across arena sizes — otherwise a small fixed home in a big
+  // arena reads as cramped. 3.0/14.4 = 0.2083 is today's pre-bump ratio.
+  homeRadiusFraction: 3.0 / 14.4,
+
+  // Saturation torque coefficient. tiltSaturationTorque = K × R × (1 + …).
+  // 40/14.4 ≈ 2.78 preserves today's calibration at the old R=14.4 and
+  // scales linearly to ~50 at the new R=18.
+  tiltSaturationK: 40 / 14.4,
+
+  // Per-player stability bonus. 0 = no effect (default). Raise slightly
+  // (e.g. 0.05–0.15) if 6-player rounds feel too unstable. Adds a
+  // (1 + (N−2) × dramatism) factor to tiltSaturationTorque, making big
+  // games progressively harder to tip.
+  playerCountDramatism: 0,
+
+  // World-unit overshoot past the arena edge before the fall triggers —
+  // a tiny visual grace window so the pawn is clearly "off the edge"
+  // before respawning. Absolute value (not a ratio): the visual feel is
+  // a consistent "nudge past the lip" at every arena size.
+  fallGraceMargin: 0.3,
+
   // Hard cap on how far the arena can tilt (radians). ~0.45 rad ≈ 26°.
   maxTiltAngleRad: 0.45,
   // How quickly tilt responds to torque. Higher = twitchier.
   tiltResponse: 2.0,
   // Per-tick damping applied to angular velocity. 0.85 = 15% bleed per tick.
   tiltDamping: 0.85,
-  // Net torque magnitude at which tilt saturates to maxTiltAngleRad.
-  // One base-mass player (1.5 kg) at the arena edge (r=12) produces torque
-  // magnitude 18, so with this at 40 a single empty player tilts to ~45%
-  // of the cap — visible but leaves headroom for multi-carry payloads
-  // (Day 5) to push the arena closer to max. Tune by feel.
-  tiltSaturationTorque: 40,
 
   // ───── Items ─────
   // Mass classes spawned per round. Length N defines the N spawn zones
@@ -177,12 +197,6 @@ export const gameConfig = {
   // on a constant slope is (slopeGravity × sin(tilt)) / slideDrag; mass
   // cancels, so the hill defines the ceiling, not the payload.
   slideDrag: 1.0,
-  // Beyond this radial distance, the player falls off and respawns.
-  // Derived: arenaRadius + FALL_GRACE_MARGIN. Change ARENA_RADIUS and
-  // this tracks automatically. Change FALL_GRACE_MARGIN for a harsher
-  // (→ 0) or more forgiving (→ larger) edge.
-  fallRadius: ARENA_RADIUS + FALL_GRACE_MARGIN,
-
   // ───── Camera ─────
   // Orbit distance from the player (world units).
   cameraDistance: 22,

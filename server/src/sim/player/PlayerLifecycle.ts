@@ -25,6 +25,16 @@
  */
 import type { GameConfig } from 'shared/config';
 
+/** Narrow config surface for processFalls. Decouples this module from
+ *  static gameConfig so callers can pass per-round values (fallRadius
+ *  changes on every startRound() — see shared/sim/arenaSizing.ts) while
+ *  keeping the static fields (respawnDelayMs / serverTickRate). */
+export interface FallDetectionConfig {
+  fallRadius: number;
+  respawnDelayMs: number;
+  serverTickRate: number;
+}
+
 /** Minimum structural shape this module needs from a player schema. The
  *  server's PlayerSchema satisfies this; no Colyseus-schema import here. */
 export interface LifecyclePlayer {
@@ -56,8 +66,13 @@ export function isActive(player: LifecyclePlayer): boolean {
   return player.respawnTicks === 0;
 }
 
-/** Ticks from fall detection to automatic respawn. */
-export function respawnDelayTicks(cfg: GameConfig): number {
+/** Ticks from fall detection to automatic respawn. Takes the two numbers
+ *  directly so it stays decoupled from any specific config shape — the
+ *  full GameConfig and the narrow FallDetectionConfig both call this. */
+export function respawnDelayTicks(cfg: {
+  respawnDelayMs: number;
+  serverTickRate: number;
+}): number {
   return Math.ceil((cfg.respawnDelayMs * cfg.serverTickRate) / 1000);
 }
 
@@ -87,7 +102,7 @@ export function processPlayerRespawns<P extends LifecyclePlayer>(
  *  intentional — items scatter toward the edge the player left from. */
 export function processFalls<P extends LifecyclePlayer>(
   players: PlayerMap<P>,
-  cfg: GameConfig,
+  cfg: FallDetectionConfig,
   onFall: (id: string, x: number, z: number) => void,
 ): void {
   const fall2 = cfg.fallRadius * cfg.fallRadius;

@@ -37,11 +37,12 @@ import type { NetworkState } from 'shared/types';
 // Hover height above arena floor to avoid z-fighting with the disk top.
 const Y = 0.12;
 
-// Tilt arrow length (in meters) at maxTiltAngleRad.
-const TILT_ARROW_MAX_LEN = gameConfig.arenaRadius * 0.8;
-// Torque arrow max length — independent of tilt saturation so you can see
-// torque building up even when tilt is pegged at max.
-const TORQUE_ARROW_MAX_LEN = gameConfig.arenaRadius * 0.6;
+// Arrow lengths used to scale by `gameConfig.arenaRadius` at module load —
+// frozen at import time, so they wouldn't track per-round arena resizes.
+// They're now instance fields seeded from arenaRadiusBase, updated via
+// rescale(). The fractions (0.8 / 0.6) are kept here as the calibration.
+const TILT_ARROW_FRACTION = 0.8;
+const TORQUE_ARROW_FRACTION = 0.6;
 
 const COL_TILT = new THREE.Color(0xff00ff);
 const COL_TORQUE = new THREE.Color(0xff8800);
@@ -55,8 +56,19 @@ export class ArenaVectorsDebug {
   private readonly colors: Float32Array;
   private readonly geo: THREE.BufferGeometry;
 
+  // Arrow lengths track the live arena radius. Seeded from arenaRadiusBase
+  // (N=2 default); rescale() updates them when the arena resizes.
+  private tiltArrowMaxLen: number;
+  private torqueArrowMaxLen: number;
+  // Home radius cached locally so update()'s home-zone filter tracks
+  // resizes too. Updated by rescale alongside the arrow lengths.
+  private homeRadius: number;
+
   constructor() {
     this.group = new THREE.Group();
+    this.tiltArrowMaxLen = gameConfig.arenaRadiusBase * TILT_ARROW_FRACTION;
+    this.torqueArrowMaxLen = gameConfig.arenaRadiusBase * TORQUE_ARROW_FRACTION;
+    this.homeRadius = gameConfig.arenaRadiusBase * gameConfig.homeRadiusFraction;
 
     // Segment 0 = tilt arrow, segment 1 = torque arrow, then one segment
     // per possible player slot. Colyseus re-uses sessionIds after a leave
@@ -103,6 +115,13 @@ export class ArenaVectorsDebug {
     this.group.add(lines);
   }
 
+  /** Update arrow lengths and the home-zone filter to a new arena size. */
+  rescale(newArenaRadius: number, newHomeRadius: number): void {
+    this.tiltArrowMaxLen = newArenaRadius * TILT_ARROW_FRACTION;
+    this.torqueArrowMaxLen = newArenaRadius * TORQUE_ARROW_FRACTION;
+    this.homeRadius = newHomeRadius;
+  }
+
   /**
    * Update all debug segments from the latest server-broadcast state.
    * @param arena  room.state.arena — the Colyseus ArenaSchema instance.
@@ -140,18 +159,23 @@ export class ArenaVectorsDebug {
     const totalTorqueY = arena.totalTorqueY ?? 0;
 
     // ── Tilt direction arrow ──
-    // Length scales tilt 0..maxTiltAngleRad to 0..TILT_ARROW_MAX_LEN.
+    // Length scales tilt 0..maxTiltAngleRad to 0..tiltArrowMaxLen (instance
+    // field — tracks per-round arena resizes).
     const tiltFrac = Math.min(tiltAngleRad / gameConfig.maxTiltAngleRad, 1);
-    const tiltLen = tiltFrac * TILT_ARROW_MAX_LEN;
+    const tiltLen = tiltFrac * this.tiltArrowMaxLen;
     writeSeg(0, 0, 0, tiltDirX * tiltLen, tiltDirY * tiltLen);
 
     // ── Net torque arrow ──
-    // Scale by tiltSaturationTorque so "saturation" maps to full length;
-    // beyond saturation the arrow keeps growing (capped at 1.5× to avoid
+    // Scale by per-round tiltSaturationTorque (replicated on arena schema).
+    // Beyond saturation the arrow keeps growing (capped at 1.5× to avoid
     // going off-screen) so you can see how far past saturation you are.
+    // Fall back to the N=2 default during the pre-first-round window.
+    const tiltSat =
+      arena.tiltSaturationTorque ||
+      gameConfig.tiltSaturationK * gameConfig.arenaRadiusBase;
     const torqueMag = Math.hypot(totalTorqueX, totalTorqueY);
-    const torqueFrac = torqueMag > 0 ? Math.min(torqueMag / gameConfig.tiltSaturationTorque, 1.5) : 0;
-    const torqueLen = torqueFrac * TORQUE_ARROW_MAX_LEN;
+    const torqueFrac = torqueMag > 0 ? Math.min(torqueMag / tiltSat, 1.5) : 0;
+    const torqueLen = torqueFrac * this.torqueArrowMaxLen;
     if (torqueMag > 0) {
       const invMag = 1 / torqueMag;
       writeSeg(
@@ -169,7 +193,7 @@ export class ArenaVectorsDebug {
     // One line per active player, center → (x, z). Home-zone players get
     // a zero-length (invisible) line so their slot is still consumed but
     // nothing renders — keeps the index stable as players move in/out.
-    const homeR2 = gameConfig.homeRadius * gameConfig.homeRadius;
+    const homeR2 = this.homeRadius * this.homeRadius;
     let slot = 2;
     const maxSlot = this.segmentCount;
     players.forEach((p) => {
