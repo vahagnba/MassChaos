@@ -99,6 +99,12 @@ export class Game {
   // parity message in HUD; stored here so HUD.attachRoom receives it
   // alongside the room.
   private mode: 'solo' | 'teams' = 'solo';
+  // Color the local pawn + trail were built with. The constructor uses
+  // gameConfig.teamColors[0] as a placeholder because the server-assigned
+  // color isn't available until the room state replicates. Each frame
+  // we compare against me.color and rebuild on mismatch — that's how
+  // remote views and the local view converge on the same color.
+  private currentLocalColor: string = gameConfig.teamColors[0];
 
   // Local player simulation state. Narrow subset of the shared PlayerState —
   // the movement integrator only reads/writes position, velocity, facing.
@@ -314,6 +320,13 @@ export class Game {
         myServerX = me.x ?? 0;
         myServerZ = me.z ?? 0;
         myIsSpectator = me.isSpectator ?? false;
+        // Local-color sync: rebuild pawn + trail when the server's color
+        // differs from what we built with. Normally fires exactly once,
+        // a few frames after attachRoom when the schema's player.color
+        // arrives. Self-corrects in the future if the slot ever rotates.
+        if (me.color && me.color !== this.currentLocalColor) {
+          this.rebuildLocalPawn(me.color);
+        }
       }
     }
     const debugOverride = debugFlags.debugMass !== gameConfig.playerBaseMass;
@@ -705,5 +718,35 @@ export class Game {
 
   private render(): void {
     this.renderer.render(this.scene, this.orbitCamera.camera);
+  }
+
+  /** Swap the local pawn + trail to a new team color. Constructor uses
+   *  a placeholder (teamColors[0]) because the server-assigned color
+   *  isn't on the schema yet; this method runs once the real value
+   *  arrives. Disposal mirrors RemotePlayerRenderer.disposeHandle —
+   *  recursive geometry/material dispose on the pawn group, plus the
+   *  trail's geometry/material. */
+  private rebuildLocalPawn(color: string): void {
+    // Tear down the old pawn + trail.
+    this.arenaGroup.remove(this.playerMesh.group);
+    this.playerMesh.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.geometry?.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[];
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat?.dispose();
+      }
+    });
+    this.arenaGroup.remove(this.trail.mesh);
+    this.trail.mesh.geometry.dispose();
+    (this.trail.mesh.material as THREE.Material).dispose();
+
+    // Build replacements with the authoritative color.
+    this.playerMesh = createPlayerMesh(color);
+    this.arenaGroup.add(this.playerMesh.group);
+    this.trail = new Trail(color, this.playerMesh.tireTubeR);
+    this.arenaGroup.add(this.trail.mesh);
+    this.currentLocalColor = color;
   }
 }
