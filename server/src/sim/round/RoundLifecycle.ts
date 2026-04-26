@@ -60,6 +60,11 @@ export interface RoundConfig {
   roundDurationMs: number;
   roundEndDisplayMs: number;
   minPlayersToStart: number;
+  /** Game mode. Solo auto-starts the countdown as soon as
+   *  minPlayersToStart is met. Teams waits for the host to trigger
+   *  startRound() manually — the state machine will not advance from
+   *  `waiting` to `countdown` on its own in that mode. */
+  mode: 'solo' | 'teams';
 }
 
 /** Fresh round state at room construction. */
@@ -77,8 +82,12 @@ export function updateRound(
 ): void {
   switch (round.phase) {
     case 'waiting': {
-      // Hold until minPlayersToStart is met. In dev (min=1) this transitions
-      // on the first join; in prod (min≥2) the room waits for opponents.
+      // Teams mode never auto-starts — GameRoom transitions to countdown
+      // when the host sends a startRound message. Auto-start in teams
+      // would defeat the whole point of the host-controlled lobby.
+      if (cfg.mode === 'teams') break;
+      // Solo: hold until minPlayersToStart is met. In dev (min=1) this
+      // transitions on the first join; in prod (min≥2) the room waits.
       if (hooks.playerCount() >= cfg.minPlayersToStart) {
         hooks.onCountdownStart();
         round.phase = 'countdown';

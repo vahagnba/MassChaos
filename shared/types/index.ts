@@ -134,6 +134,11 @@ export interface NetworkPlayer {
    *  its own pawn, freeze movement, and skip outgoing pos messages while
    *  the countdown runs. */
   respawnTicks: number;
+  /** Spectator flag. true = joined while a round was in progress and is
+   *  waiting for the next round-start promotion. Filtered out of all
+   *  server sim paths via isActive(). Client hides the local pawn,
+   *  redirects camera to arena center, and suppresses pos/drop sends. */
+  isSpectator: boolean;
 }
 
 /** Replicated arena tilt fields + per-round dimensions. See ArenaSchema in
@@ -189,4 +194,9 @@ export interface NetworkState {
   phase: string;
   phaseEndsAt: number;
   winnerId: string;
+  /** sessionId of the room host. Used by clients to render the host-only
+   *  START button in Teams mode while the round is in `waiting`. Empty
+   *  string when the room is between hosts (briefly, during reassignment)
+   *  or empty. Solo mode does not consult this. */
+  hostSessionId: string;
 }

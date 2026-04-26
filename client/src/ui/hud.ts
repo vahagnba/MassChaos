@@ -38,10 +38,27 @@ interface ScoreRow {
 
 export class HUD {
   private room: Room<NetworkState> | null = null;
+  /** Game mode set by main.ts at attach time. Drives the team-parity
+   *  message for the last spectator. Defaults to 'solo' before attach. */
+  private mode: 'solo' | 'teams' = 'solo';
 
   private centerEl: HTMLElement;
   private scoresEl: HTMLElement;
   private carryEl: HTMLElement;
+  private spectatorEl: HTMLElement;
+  private hostStartEl: HTMLElement;
+
+  // Persistent nodes inside #hud-host-start — built once, only text +
+  // visibility + disabled state are mutated per frame. The original
+  // implementation rewrote innerHTML every render, which destroyed the
+  // <button> between mousedown and mouseup so the browser never fired
+  // a `click` event. Persistent nodes also let the click listener live
+  // for the lifetime of the HUD instead of being re-added each frame.
+  private hostStartBuilt = false;
+  private hostStartLabel!: HTMLElement;
+  private hostStartBtn!: HTMLButtonElement;
+  private hostStartWaiting!: HTMLElement;
+  private hostStartCount!: HTMLElement;
 
   // Scoreboard rows keyed by sessionId. Recycled frame-to-frame — we
   // create a row once per player, reuse thereafter, and remove only
@@ -56,13 +73,21 @@ export class HUD {
     this.centerEl = document.getElementById('hud-center')!;
     this.scoresEl = document.getElementById('hud-scores')!;
     this.carryEl = document.getElementById('hud-carry')!;
+    this.spectatorEl = document.getElementById('hud-spectator')!;
+    this.hostStartEl = document.getElementById('hud-host-start')!;
   }
 
   /** Same lifecycle pattern as ItemRenderer — main.ts calls this once
    *  the Colyseus room has joined. Before this is called, update() is
-   *  a no-op. */
-  attachRoom(room: Room<NetworkState>): void {
+   *  a no-op.
+   *
+   *  `mode` is the menu-selected game mode, plumbed through from main.ts.
+   *  We could read it from `room.metadata.mode` once it syncs, but the
+   *  menu already knows it deterministically — passing it explicitly
+   *  avoids the first-frame "metadata not yet replicated" flicker. */
+  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'teams' = 'solo'): void {
     this.room = room;
+    this.mode = mode;
     // When a player leaves, drop their scoreboard row. Join doesn't need
     // a hook — update() will create the row on first read. This keeps
     // the row-lifecycle logic in one spot (update) and the listener
@@ -95,6 +120,8 @@ export class HUD {
     this.renderCenter(state, now);
     this.renderScores(state, mySid);
     this.renderCarry(state, mySid);
+    this.renderSpectator(state, mySid, now);
+    this.renderHostStart(state, mySid);
   }
 
   // ─────────── Center: phase text + timer ───────────
@@ -111,11 +138,15 @@ export class HUD {
       case 'waiting':
         main = 'WAITING FOR PLAYERS';
         break;
-      case 'countdown':
-        // Reserved empty slot for future cyberpunk hologram. Deliberately
-        // blank today — the scoreboard keeps the HUD from feeling empty.
-        main = '';
+      case 'countdown': {
+        // Show the seconds remaining as a big neon counter. Future
+        // cyberpunk "3-2-1" hologram can replace the styling without
+        // changing the data flow.
+        const secs = Math.max(1, Math.ceil(remainMs / 1000));
+        main = String(secs);
+        sub = 'STARTING';
         break;
+      }
       case 'playing':
         main = formatRoundClock(remainMs);
         break;
@@ -197,6 +228,143 @@ export class HUD {
     el.appendChild(labelEl);
     el.appendChild(scoreEl);
     return { el, dotEl, labelEl, scoreEl };
+  }
+
+  // ─────────── Host start (Teams mode only) ───────────
+
+  /** Build the persistent DOM children of #hud-host-start. Runs lazily
+   *  on the first frame the overlay needs to be visible — keeps the
+   *  initial DOM lean for solo / non-waiting states. The click handler
+   *  is bound here exactly once for the lifetime of the HUD; per-frame
+   *  re-binding caused the original "button does nothing" bug. */
+  private buildHostStart(): void {
+    this.hostStartEl.innerHTML = '';
+
+    this.hostStartLabel = document.createElement('div');
+    this.hostStartLabel.className = 'label';
+
+    this.hostStartBtn = document.createElement('button');
+    this.hostStartBtn.className = 'start-btn';
+    this.hostStartBtn.textContent = 'START';
+    this.hostStartBtn.addEventListener('click', () => {
+      // Defensive double-check: the server validates host + phase + count
+      // anyway, but ignoring clicks on a disabled button keeps the local
+      // UX honest and skips a wasted round-trip.
+      if (this.hostStartBtn.disabled) return;
+      this.room?.send('startRound');
+    });
+
+    this.hostStartWaiting = document.createElement('div');
+    this.hostStartWaiting.className = 'waiting';
+    this.hostStartWaiting.textContent = 'WAITING FOR HOST TO START';
+
+    this.hostStartCount = document.createElement('div');
+    this.hostStartCount.className = 'count';
+
+    this.hostStartEl.append(
+      this.hostStartLabel,
+      this.hostStartBtn,
+      this.hostStartWaiting,
+      this.hostStartCount,
+    );
+    this.hostStartBuilt = true;
+  }
+
+  /** Render the host-start overlay during `waiting` in Teams mode. The
+   *  host sees a clickable START button (disabled below minPlayers); all
+   *  other clients see a "WAITING FOR HOST TO START" message. Hidden in
+   *  every other phase, and entirely absent in Solo mode (auto-start
+   *  removes the need). The button click sends `startRound` — the server
+   *  validates host + phase + min-player count before transitioning. */
+  private renderHostStart(state: NetworkState, mySid: string): void {
+    const phase = state.phase ?? 'waiting';
+    if (this.mode !== 'teams' || phase !== 'waiting') {
+      this.hostStartEl.classList.add('hidden');
+      return;
+    }
+    if (!this.hostStartBuilt) this.buildHostStart();
+
+    const totalPlayers = state.players.size;
+    const hostSid = state.hostSessionId ?? '';
+    const isHost = hostSid !== '' && hostSid === mySid;
+    const minPlayers = 2; // Teams needs ≥ 2 actual players to be meaningful.
+    const enoughPlayers = totalPlayers >= minPlayers;
+
+    this.hostStartEl.classList.remove('hidden');
+    // Toggle which view nodes are visible. Persistent nodes — show/hide
+    // via inline display so we never thrash the DOM tree (which would
+    // also kill the button's click handler).
+    this.hostStartLabel.style.display = isHost ? '' : 'none';
+    this.hostStartBtn.style.display = isHost ? '' : 'none';
+    this.hostStartWaiting.style.display = isHost ? 'none' : '';
+
+    if (isHost) {
+      this.hostStartBtn.disabled = !enoughPlayers;
+      this.hostStartLabel.textContent = enoughPlayers
+        ? 'CLICK TO BEGIN A 10-SECOND COUNTDOWN'
+        : `NEED AT LEAST ${minPlayers} PLAYERS`;
+    }
+    this.hostStartCount.textContent = `PLAYERS: ${totalPlayers}`;
+  }
+
+  // ─────────── Spectator chip + counter ───────────
+
+  /** Renders bottom-center HUD content for spectators (and a spectator
+   *  count visible to everyone). Three states:
+   *    1. No spectators in the room  → hidden
+   *    2. Active player + spectators present  → "Spectators: N" small line
+   *    3. Local player IS spectator  → big "SPECTATING — round in M:SS"
+   *       (or in team mode, last spectator with odd count gets the
+   *       "WAITING FOR ONE MORE PLAYER" parity-stuck message instead)
+   *  Cases 2 and 3 stack: a spectator viewing also wants to know how
+   *  many others are in the same boat. */
+  private renderSpectator(state: NetworkState, mySid: string, now: number): void {
+    // Walk players in insertion order to find both: total spectator count,
+    // and the LAST spectator's sessionId (drives the team-parity message).
+    let spectatorCount = 0;
+    let lastSpectatorSid = '';
+    let mePlayer: NetworkPlayer | undefined;
+    state.players.forEach((p, sid) => {
+      if (sid === mySid) mePlayer = p;
+      if (p.isSpectator) {
+        spectatorCount++;
+        lastSpectatorSid = sid;
+      }
+    });
+
+    const meIsSpectator = mePlayer?.isSpectator === true;
+    if (spectatorCount === 0 && !meIsSpectator) {
+      this.spectatorEl.classList.add('hidden');
+      return;
+    }
+    this.spectatorEl.classList.remove('hidden');
+
+    const counterLine = spectatorCount > 0 ? `Spectators: ${spectatorCount}` : '';
+
+    if (!meIsSpectator) {
+      // Case 2: I'm playing; show only the small counter.
+      this.spectatorEl.innerHTML = `<small>${counterLine}</small>`;
+      return;
+    }
+
+    // Case 3: I'm a spectator. Decide which message gets the bold treatment.
+    const phase = state.phase ?? 'waiting';
+    const endsAt = state.phaseEndsAt ?? 0;
+    const isLastSpectator = lastSpectatorSid === mySid;
+    const isParityStuck =
+      this.mode === 'teams' && spectatorCount % 2 === 1 && isLastSpectator;
+
+    let mainHTML: string;
+    if (isParityStuck) {
+      mainHTML = `<span class="main parity">WAITING FOR ONE MORE PLAYER</span>`;
+    } else if (phase === 'playing' && endsAt > 0) {
+      const remainMs = Math.max(0, endsAt - now);
+      mainHTML = `<span class="main">SPECTATING — ROUND IN ${formatRoundClock(remainMs)}</span>`;
+    } else {
+      mainHTML = `<span class="main">SPECTATING — JOINING NEXT ROUND&hellip;</span>`;
+    }
+
+    this.spectatorEl.innerHTML = `${mainHTML}<small>${counterLine}</small>`;
   }
 
   // ─────────── Carry indicator ───────────

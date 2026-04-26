@@ -43,7 +43,11 @@ import {
   type PlayerMovementState,
 } from '../sim/player/PlayerMovement';
 import { gameConfig } from '../config/gameConfig';
-import type { NetworkState } from 'shared/types';
+import type { NetworkState, Vec2 } from 'shared/types';
+
+/** Fixed Vec2 used as the spectator camera focal point (arena center).
+ *  Hoisted so we don't allocate per frame in the hot loop. */
+const CAMERA_TARGET_CENTER: Vec2 = { x: 0, y: 0 };
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
@@ -87,6 +91,14 @@ export class Game {
   // next trail.update would connect the fall spot to the home spawn with
   // a ribbon). A single boolean captures this transition cheaply.
   private wasRespawning = false;
+  // Spectator edge tracker. Same pattern as wasRespawning: detect the
+  // promotion frame so we can clear the trail and re-seed local sim
+  // state from the server's authoritative home-spawn position.
+  private wasSpectator = false;
+  // Game mode plumbed in from main.ts → attachRoom. Drives the team-
+  // parity message in HUD; stored here so HUD.attachRoom receives it
+  // alongside the room.
+  private mode: 'solo' | 'teams' = 'solo';
 
   // Local player simulation state. Narrow subset of the shared PlayerState —
   // the movement integrator only reads/writes position, velocity, facing.
@@ -185,9 +197,11 @@ export class Game {
 
   /** Attach a Colyseus room after join. Safe to call before or after start();
    *  the loop self-gates on `this.room`. Called from main.ts once the room
-   *  handle resolves. */
-  attachRoom(room: Room<NetworkState>): void {
+   *  handle resolves. `mode` is the menu-selected game mode — passed
+   *  through to HUD for the team-parity spectator message. */
+  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'teams' = 'solo'): void {
     this.room = room;
+    this.mode = mode;
     // Hook item add/remove listeners on the room's state.items MapSchema.
     // Safe to call now even if the initial snapshot hasn't arrived yet —
     // the onAdd handler fires retroactively for entries present at
@@ -198,7 +212,9 @@ export class Game {
     // resolves in main.ts) so the local-player skip works.
     this.remotePlayers.attachRoom(room);
     // HUD wires its onRemove listener for the scoreboard row cleanup.
-    this.hud.attachRoom(room);
+    // mode flows through so the spectator chip can detect the team-parity
+    // odd-one-out condition.
+    this.hud.attachRoom(room, this.mode);
     // Radar just stores the room ref — it reads the state map each
     // frame from update(), no listeners needed.
     this.radar.attachRoom(room);
@@ -289,6 +305,7 @@ export class Game {
     let myRespawnTicks = 0;
     let myServerX = 0;
     let myServerZ = 0;
+    let myIsSpectator = false;
     if (this.room?.state?.players) {
       const me = this.room.state.players.get(this.room.sessionId);
       if (me) {
@@ -296,6 +313,7 @@ export class Game {
         myRespawnTicks = me.respawnTicks ?? 0;
         myServerX = me.x ?? 0;
         myServerZ = me.z ?? 0;
+        myIsSpectator = me.isSpectator ?? false;
       }
     }
     const debugOverride = debugFlags.debugMass !== gameConfig.playerBaseMass;
@@ -311,6 +329,23 @@ export class Game {
     const justFell = !this.wasRespawning && isRespawning;
     const justRespawned = this.wasRespawning && !isRespawning;
     this.wasRespawning = isRespawning;
+    // Spectator transitions follow the same edge-detection pattern as
+    // respawn. `justPromoted` is the single frame where the round-start
+    // sweep flips us from spectator → active; we use it to clear the
+    // trail (so the spawn-point doesn't streak from arena center) and
+    // reseed the local sim from the server's home-spawn coordinates.
+    const justPromoted = this.wasSpectator && !myIsSpectator;
+    this.wasSpectator = myIsSpectator;
+    // While spectator OR on the promotion frame, slave local sim state
+    // to the server (which holds the player at (0,0) until promotion,
+    // then teleports to home). Same shape as the respawn block — keeps
+    // local prediction from drifting against the authoritative pose.
+    if (myIsSpectator || justPromoted) {
+      this.playerState.position.x = myServerX;
+      this.playerState.position.y = myServerZ;
+      this.playerState.velocity.x = 0;
+      this.playerState.velocity.y = 0;
+    }
     if (isRespawning || justRespawned) {
       this.playerState.position.x = myServerX;
       this.playerState.position.y = myServerZ;
@@ -331,15 +366,21 @@ export class Game {
       }
       this.pawnVfx.spawn(myServerX, myServerZ, myColor);
     }
-    if (justRespawned) {
+    if (justRespawned || justPromoted) {
       // Drop the fall-spot samples so the first post-respawn trail.update
-      // doesn't stitch a ribbon across the arena.
+      // doesn't stitch a ribbon across the arena. Same logic for the
+      // spectator → active transition: we teleport from (0,0) to home
+      // and don't want a streak between them.
       this.trail.clear();
     }
-    // Mesh visibility follows respawn state every frame. Pawn hard-
-    // vanishes; the shatter VFX above visually bridges the gap so it
-    // reads as breaking apart, not popping out.
-    this.playerMesh.group.visible = !isRespawning;
+    // Mesh visibility follows respawn AND spectator state every frame.
+    // Spectators are invisible from the 3D scene — they're parked at (0,0)
+    // server-side, but seeing a static pawn in the arena center would be
+    // confusing. Trail mesh tracks the same flag so it doesn't render
+    // a stale ribbon from a previous round.
+    const localPawnVisible = !isRespawning && !myIsSpectator;
+    this.playerMesh.group.visible = localPawnVisible;
+    this.trail.mesh.visible = localPawnVisible;
 
     // 2) Pick the rotation angle to apply to input before integration.
     //    - Camera-relative (default): rotate by -cameraYaw so W always goes
@@ -377,10 +418,11 @@ export class Game {
     const torqueMag = Math.hypot(totalTorqueX, totalTorqueY);
 
     // 3) Step the simulation. Pure function — writes to playerState in place.
-    //    Skipped while respawning: local position is pinned to the server's
-    //    (fall spot → home on teleport), velocity is zero, integrating with
+    //    Skipped while respawning OR spectating: local position is pinned to
+    //    the server's authoritative value (fall spot → home on teleport;
+    //    arena center while spectator → home on promotion). Integrating with
     //    any input would just re-introduce drift against the server.
-    if (!isRespawning) {
+    if (!isRespawning && !myIsSpectator) {
       updatePlayerMovement(
         this.playerState,
         { move: input, cameraForwardAngleRad, slopeVec },
@@ -425,7 +467,7 @@ export class Game {
     //    Camera always follows — when position snaps home on teleport,
     //    camera snaps with it (OrbitCamera reads playerPos directly, no
     //    damping on that input).
-    if (!isRespawning) {
+    if (!isRespawning && !myIsSpectator) {
       // Trail clamps samples to the arena edge — pass the live per-round
       // radius from network state with the N=2 base as fallback for the
       // pre-first-round window.
@@ -433,7 +475,13 @@ export class Game {
         this.room?.state?.arena?.radius || gameConfig.arenaRadiusBase;
       this.trail.update(p, elapsed, arenaRadiusForTrail);
     }
-    this.orbitCamera.update(p, dt);
+    // Camera follow target: while spectating, lock the orbit camera on
+    // arena center so the user can rotate / zoom and watch the round
+    // unfold without a ghost-pawn following them. Active players get
+    // chase-to-pawn as before. Minimum-impl: same orbit code path,
+    // only the focal point changes.
+    const cameraTarget = myIsSpectator ? CAMERA_TARGET_CENTER : p;
+    this.orbitCamera.update(cameraTarget, dt);
 
     // 5b) Debug vectors (gated on debugFlags internally).
     this.vectorsDebug.update(
@@ -497,7 +545,12 @@ export class Game {
     //     ignores inbound pos while respawnTicks > 0, but skipping on the
     //     client saves bandwidth and keeps the intent obvious.
     this.posSendAccum += dt;
-    if (this.room && !isRespawning && this.posSendAccum >= this.posSendIntervalSec) {
+    if (
+      this.room &&
+      !isRespawning &&
+      !myIsSpectator &&
+      this.posSendAccum >= this.posSendIntervalSec
+    ) {
       this.posSendAccum = 0;
       this.room.send('pos', { x: p.x, z: p.y });
     }

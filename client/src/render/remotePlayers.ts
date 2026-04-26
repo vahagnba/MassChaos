@@ -106,11 +106,17 @@ export class RemotePlayerRenderer {
 
       const respawnTicks = player.respawnTicks ?? 0;
       const isRespawning = respawnTicks > 0;
+      const isSpectator = player.isSpectator ?? false;
+      // Spectators are parked at (0,0) server-side until the next
+      // round-start promotion; rendering their pawn there would mislead
+      // active players. Treated visually identical to "respawning."
+      const shouldHide = isRespawning || isSpectator;
 
-      if (isRespawning) {
+      if (shouldHide) {
         // Hide pawn + trail. Clear the trail buffer once on the visible→
-        // hidden edge so when this remote respawns at home, the next
-        // visible frame starts fresh instead of stitching across the arena.
+        // hidden edge so when this remote respawns OR gets promoted, the
+        // next visible frame starts fresh instead of stitching across
+        // the arena from the (0,0) park position to home.
         if (handle.visible) {
           handle.mesh.group.visible = false;
           handle.trail.mesh.visible = false;

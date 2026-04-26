@@ -2,79 +2,84 @@
  * client/src/app/main.ts — Client entry point.
  *
  * Purpose:
- *   Vite loads this module first (via the <script> in index.html). It is
- *   responsible for kicking off the render loop and opening the Colyseus
- *   connection. Anything that must run "on page load" is wired here.
+ *   Vite loads this module first (via the <script> in index.html). It
+ *   shows the Menu, awaits the user's choice (mode + room), then mounts
+ *   the Game on the resolved Colyseus room.
  *
- * Contains:
- *   - Import of `../debug/debugFlags` for its side effects: parses the
- *     ?debug=1 URL flag and registers the F1 keydown listener.
- *   - Game bootstrap (construct + start).
- *   - Colyseus client connect + `joinOrCreate('game')`.
- *   - Room event wiring: onStateChange updates the HUD player count,
- *     onLeave/onError update the connection status chip.
+ * Why mount the Game LAZILY:
+ *   The Game spins up the THREE.js renderer + RAF loop in its
+ *   constructor. Doing that before the user has chosen a room would
+ *   waste a frame budget on a scene the user can't see, and would also
+ *   force us to dispose+recreate it if the user backs out. Lazy mount
+ *   keeps the menu cheap and the game lifecycle linear.
  *
- * Day 1 scope:
- *   Connect and show we're connected. We don't send input yet, and we
- *   don't yet render other players — just the empty arena.
+ * Side-effect import:
+ *   `../debug/debugFlags` registers the F1 handler and applies ?debug=1
+ *   on first import. Loaded here so it runs before either menu or game.
  */
-// Side-effect import: registers the F1 handler and applies ?debug=1 URL flag.
 import '../debug/debugFlags';
 import { Game } from '../game/Game';
+import { Menu } from '../menu/Menu';
 import { Client } from 'colyseus.js';
 import { gameConfig } from '../config/gameConfig';
 import type { NetworkState } from 'shared/types';
 
-// The small text chip in the bottom-left of index.html. We retarget it as
-// the connection status display. `!` is safe because the element is static
-// markup in index.html.
+// The small text chip in the bottom-left of index.html. Repurposed as
+// the connection status display once the user enters a room.
 const statusEl = document.getElementById('connection-status')!;
 
 async function init(): Promise<void> {
-  // Construct renderer/scene/camera and start the RAF loop immediately.
-  // The arena renders even if the network connection fails — useful when
-  // debugging rendering without a server running.
+  // Single Colyseus client for menu (lobby polling + create + join) and
+  // game (room handle wiring). Reusing one client avoids opening a second
+  // websocket on hand-off.
+  const client = new Client(`ws://localhost:${gameConfig.serverPort}`);
+  statusEl.textContent = 'Idle';
+
+  // Menu owns its own DOM (#menu-root in index.html) and resolves with
+  // the active Room + chosen mode once the user joins or creates one.
+  const menu = new Menu(client);
+  let room;
+  let mode: 'solo' | 'teams' = 'solo';
+  try {
+    const choice = await menu.show();
+    room = choice.room;
+    mode = choice.mode;
+  } catch (err) {
+    statusEl.textContent = `Menu error: ${(err as Error).message}`;
+    console.error('[Client] Menu failed:', err);
+    return;
+  }
+  menu.hide();
+
+  // Mount Game now that we have a room. Constructor spins up the
+  // renderer + RAF loop; attachRoom wires every state subscription.
+  statusEl.textContent = `Connected: ${room.sessionId}`;
+  console.log(`[Client] Joined room ${room.id} as ${room.sessionId}`);
+
   const game = new Game();
   game.start();
+  // mode flows from the menu into Game so HUD can show the team-parity
+  // spectator message when applicable. Server is also authoritative
+  // (room.metadata.mode); using the menu choice avoids a first-frame
+  // flicker before metadata syncs.
+  game.attachRoom(room, mode);
 
-  // Connect to the Colyseus server. Port comes from shared config so the
-  // same number can't drift between client and server.
-  const client = new Client(`ws://localhost:${gameConfig.serverPort}`);
+  // Player-count chip. Game subscribes to richer state internally —
+  // this listener is purely the connection-status footer.
+  room.onStateChange((state: NetworkState) => {
+    const playerCount = state.players?.size ?? 0;
+    statusEl.textContent = `Connected: ${room.sessionId} | Players: ${playerCount}`;
+  });
 
-  try {
-    // joinOrCreate: join an existing room of type 'game' or create a new
-    // one. Two tabs on localhost join the same room.
-    const room = await client.joinOrCreate<NetworkState>('game');
-    statusEl.textContent = `Connected: ${room.sessionId}`;
-    console.log(`[Client] Joined room ${room.id} as ${room.sessionId}`);
+  room.onLeave((code: number) => {
+    statusEl.textContent = `Disconnected (code: ${code})`;
+    console.log(`[Client] Left room (code: ${code})`);
+  });
 
-    // Hand the room to the game loop. Day 3: Game uses it to stream local
-    // position to the server and read the authoritative arena tilt each
-    // frame. Day 4 will extend this to input + reconcile.
-    game.attachRoom(room);
-
-    // Fires whenever the server mutates state and broadcasts a patch.
-    // For now we only read the player count for the HUD; Game consumes
-    // arena tilt directly from room.state each frame.
-    room.onStateChange((state) => {
-      const playerCount = state.players?.size ?? 0;
-      statusEl.textContent = `Connected: ${room.sessionId} | Players: ${playerCount}`;
-    });
-
-    room.onLeave((code) => {
-      statusEl.textContent = `Disconnected (code: ${code})`;
-      console.log(`[Client] Left room (code: ${code})`);
-    });
-
-    room.onError((code, message) => {
-      statusEl.textContent = `Error: ${message}`;
-      console.error(`[Client] Room error: ${code} ${message}`);
-    });
-  } catch (err) {
-    // Common cause here: server isn't running (`pnpm dev:server`).
-    statusEl.textContent = `Connection failed`;
-    console.error('[Client] Failed to join room:', err);
-  }
+  room.onError((code: number, message?: string) => {
+    statusEl.textContent = `Error: ${message ?? code}`;
+    console.error(`[Client] Room error: ${code} ${message ?? ''}`);
+  });
 }
 
 init();

@@ -67,6 +67,10 @@ class PlayerSchema extends Schema {
    *  just fell off the edge and is waiting to teleport back home. Mirrors
    *  ItemSchema.respawnTicks — same mental model, single uint16. */
   respawnTicks: number = 0;
+  /** Spectator flag. true = joined mid-round; sits out until the next
+   *  countdown. Filtered out of every sim path by isActive(). Cleared by
+   *  the round-start promotion sweep (with a parity rule in team mode). */
+  isSpectator: boolean = false;
 }
 defineTypes(PlayerSchema, {
   id: 'string',
@@ -76,6 +80,7 @@ defineTypes(PlayerSchema, {
   score: 'float32',
   totalMass: 'float32',
   respawnTicks: 'uint16',
+  isSpectator: 'boolean',
 });
 
 /** Replicated per-item slice.
@@ -172,6 +177,11 @@ class GameState extends Schema {
   phase: string = 'waiting';
   phaseEndsAt: number = 0;
   winnerId: string = '';
+  /** sessionId of the room host. The host is the only client whose
+   *  `startRound` message is honored (Teams mode). Assigned to the first
+   *  joiner; reassigned on host disconnect to the next-oldest player. '' when
+   *  the room is empty. Solo mode ignores this — auto-start needs no host. */
+  hostSessionId: string = '';
 }
 defineTypes(GameState, {
   players: { map: PlayerSchema },
@@ -182,6 +192,7 @@ defineTypes(GameState, {
   // vs ~13 needed). Unchanging during a phase → zero ongoing bandwidth.
   phaseEndsAt: 'float64',
   winnerId: 'string',
+  hostSessionId: 'string',
 });
 
 // ───────────────────────── Room class ─────────────────────────
@@ -220,9 +231,27 @@ export class GameRoom extends Room<GameState> {
   // single updateRound() entry point rather than scattered ad-hoc writes.
   private roundState: RoundStateT = createRoundState();
 
-  /** Called once when Colyseus creates this room instance. */
-  onCreate() {
+  /** Called once when Colyseus creates this room instance.
+   *  `options` carries `mode` ('solo' | 'teams') and `name` (display
+   *  string) when the client creates a room from the menu. Both are
+   *  stored as room metadata so the lobby list can filter by mode and
+   *  show a human-readable name. They do NOT affect gameplay yet —
+   *  Teams logic is forward-compatible plumbing for a later day. */
+  onCreate(options: { mode?: 'solo' | 'teams'; name?: string } = {}) {
     this.setState(new GameState());
+
+    // Cap concurrent clients to the team-color palette. Beyond this the
+    // game has no distinct color to assign, and the menu's lobby UI
+    // shows "X / N" against this same cap. Read straight from gameConfig
+    // so menu and server stay aligned.
+    this.maxClients = gameConfig.teamColors.length;
+
+    // Lobby metadata. Defaults are chosen so a room created without the
+    // menu (e.g. legacy joinOrCreate from a tool) still appears in the
+    // solo list with a stable label.
+    const mode = options.mode === 'teams' ? 'teams' : 'solo';
+    const name = (typeof options.name === 'string' && options.name.trim()) || `ROOM-${this.roomId.slice(0, 6).toUpperCase()}`;
+    this.setMetadata({ mode, name });
 
     // Day 3 input: clients send their current world-plane position each
     // frame so the server can compute torque. Day 4 replaces this with a
@@ -272,6 +301,28 @@ export class GameRoom extends Room<GameState> {
       this.dropPlayerItems(client.sessionId, player.x, player.z);
     });
 
+    // Host-triggered round start (Teams mode). Solo mode does not need
+    // this — its updateRound() auto-advances waiting → countdown when
+    // min players join. Validates: sender is host, phase is waiting,
+    // mode is teams, and player count meets the floor. On success,
+    // mutates roundState directly to enter countdown with the longer
+    // teamsCountdownMs window — this bypasses the normal updateRound
+    // gate but uses the same onCountdownStart hook so item spawn and
+    // arena resize fire as usual.
+    this.onMessage('startRound', (client) => {
+      if (this.state.hostSessionId !== client.sessionId) return;
+      if (this.roundState.phase !== 'waiting') return;
+      const mode = this.metadata?.mode === 'teams' ? 'teams' : 'solo';
+      if (mode !== 'teams') return;
+      if (this.playerCount < gameConfig.minPlayersToStart) return;
+      this.startRound();
+      this.roundState.phase = 'countdown';
+      this.roundState.phaseEndsAt = Date.now() + gameConfig.teamsCountdownMs;
+      console.log(
+        `[GameRoom] host ${client.sessionId} triggered countdown (${gameConfig.teamsCountdownMs}ms)`,
+      );
+    });
+
     // Drive the simulation at gameConfig.serverTickRate (default 20Hz).
     // `dt` is milliseconds since last tick.
     this.setSimulationInterval((dt) => this.update(dt), 1000 / gameConfig.serverTickRate);
@@ -280,7 +331,14 @@ export class GameRoom extends Room<GameState> {
 
   /** Called for each client that joins. We assign a color and insert an
    *  empty PlayerSchema into the replicated map — clients see an "add"
-   *  patch on their state.players. */
+   *  patch on their state.players.
+   *
+   *  Spectator gating: if a round is currently `playing`, the new player
+   *  is parked as a spectator (sits at arena center, filtered out of the
+   *  sim by isActive). The next `startRound()` runs the promotion sweep
+   *  to bring spectators in (with a parity rule in team mode). All other
+   *  phases — waiting / countdown / ended — accept the player as fully
+   *  active because they'll naturally make it into the next round. */
   onJoin(client: Client) {
     const colorIndex = this.playerCount % gameConfig.teamColors.length;
     const player = new PlayerSchema();
@@ -289,9 +347,27 @@ export class GameRoom extends Room<GameState> {
     // Day 3: no items yet, so totalMass is just the base player mass. Day 5
     // will update this when items are picked up / delivered.
     player.totalMass = gameConfig.playerBaseMass;
+    if (this.roundState.phase === 'playing') {
+      player.isSpectator = true;
+      // Park at arena center — the client redirects camera to (0,0) in
+      // spectator mode, and isActive() prevents the (0,0) origin from
+      // contributing torque or being consumed by the fall detector.
+      player.x = 0;
+      player.z = 0;
+    }
     this.state.players.set(client.sessionId, player);
     this.playerCount++;
-    console.log(`[GameRoom] Player joined: ${client.sessionId} (${this.playerCount} total)`);
+    // Host election: first joiner becomes host. Subsequent joiners take
+    // the slot only if no host is currently set (e.g. reassignment lag).
+    // Used by Teams mode to gate the START button to a single client.
+    if (!this.state.hostSessionId) {
+      this.state.hostSessionId = client.sessionId;
+      console.log(`[GameRoom] host elected: ${client.sessionId}`);
+    }
+    const role = player.isSpectator ? 'spectator' : 'player';
+    console.log(
+      `[GameRoom] ${role} joined: ${client.sessionId} (phase=${this.roundState.phase}, ${this.playerCount} total)`,
+    );
     // Round kickoff is handled by the state machine: when playerCount
     // reaches minPlayersToStart during `waiting`, updateRound transitions
     // to `countdown` and invokes onCountdownStart() → startRound().
@@ -337,9 +413,52 @@ export class GameRoom extends Room<GameState> {
   private startRound() {
     this.state.items.clear();
 
+    // ── Spectator promotion sweep ──
+    // Anyone parked as a spectator (joined while phase === 'playing') gets
+    // a chance to enter this round. Solo: every spectator joins. Teams:
+    // spectators must come in pairs to keep team counts balanced — if
+    // their count is odd, the LAST one (insertion-ordered) stays out and
+    // is notified client-side to recruit one more. Promotion clears
+    // isSpectator, parks at home spawn, zeroes respawnTicks + score.
+    const mode = this.metadata?.mode === 'teams' ? 'teams' : 'solo';
+    const spectators: PlayerSchema[] = [];
+    this.state.players.forEach((p) => {
+      if (p.isSpectator) spectators.push(p);
+    });
+    const promoteUpTo =
+      mode === 'teams' && spectators.length % 2 === 1
+        ? spectators.length - 1
+        : spectators.length;
+    for (let i = 0; i < promoteUpTo; i++) {
+      const p = spectators[i];
+      p.isSpectator = false;
+      p.respawnTicks = 0;
+      p.score = 0;
+      p.x = 0;
+      p.z = 0;
+    }
+    if (promoteUpTo < spectators.length) {
+      console.log(
+        `[GameRoom] team-mode parity: ${promoteUpTo}/${spectators.length} spectators promoted; ${spectators[spectators.length - 1].id} held over`,
+      );
+    } else if (spectators.length > 0) {
+      console.log(`[GameRoom] promoted ${spectators.length} spectators`);
+    }
+
+    // Active player count drives per-round arena sizing and item-per-zone.
+    // Computed AFTER the promotion sweep so today's promotions count toward
+    // this round's dims. Falls back to playerCount when nobody's active
+    // yet (first ever round in an empty room is impossible since we need
+    // minPlayersToStart, but the floor in itemsPerZone keeps the spawner
+    // safe for solo dev testing).
+    let activeCount = 0;
+    this.state.players.forEach((p) => {
+      if (!p.isSpectator) activeCount++;
+    });
+
     // ── Per-round dimensions ──
-    // 1. Compute new arena dimensions from current playerCount.
-    const dims = computeArenaDimensions(this.playerCount, gameConfig);
+    // 1. Compute new arena dimensions from active player count.
+    const dims = computeArenaDimensions(activeCount, gameConfig);
     // 2. Mutate arenaSim in place — the integrator reads from it.
     this.arenaSim.radius = dims.arenaRadius;
     this.arenaSim.homeRadius = dims.homeRadius;
@@ -368,13 +487,13 @@ export class GameRoom extends Room<GameState> {
     a.tiltSaturationTorque = dims.tiltSaturationTorque;
 
     // Items-per-zone floor: the game ships with minPlayers=2, so in prod
-    // `playerCount >= 2` always and this Math.max is a no-op. The floor
+    // `activeCount >= 2` always and this Math.max is a no-op. The floor
     // exists so a solo dev tester sees a balanced arena — 1 item per zone
     // has no partner to cancel torque against (see SCAFFOLD_SPEC §10,
-    // roots-of-unity only zeros for N ≥ 2). When spawn moves to the
-    // countdown→playing transition (Day 6+), remove this floor — by then
-    // playerCount is the actual round roster and ≥ 2.
-    const itemsPerZone = Math.max(this.playerCount, 2);
+    // roots-of-unity only zeros for N ≥ 2). Held-over spectators (team-
+    // mode parity) are excluded from activeCount on purpose — they don't
+    // play this round, so the arena shouldn't size for them.
+    const itemsPerZone = Math.max(activeCount, 2);
     const items = spawnItems({
       itemsPerZone,
       itemMasses: gameConfig.itemMasses,
@@ -400,7 +519,7 @@ export class GameRoom extends Room<GameState> {
       this.state.items.set(it.id, s);
     }
     console.log(
-      `[GameRoom] startRound: spawned ${items.length} items across ${gameConfig.itemMasses.length} zones (itemsPerZone=${itemsPerZone}, playerCount=${this.playerCount})`,
+      `[GameRoom] startRound: spawned ${items.length} items across ${gameConfig.itemMasses.length} zones (itemsPerZone=${itemsPerZone}, activeCount=${activeCount}, playerCount=${this.playerCount})`,
     );
   }
 
@@ -409,6 +528,18 @@ export class GameRoom extends Room<GameState> {
   onLeave(client: Client) {
     this.state.players.delete(client.sessionId);
     this.playerCount--;
+    // Host reassignment: if the leaving client was the host, hand the
+    // role to whichever player has been in the room longest (insertion-
+    // ordered iteration of the players map). If nobody is left, clear
+    // — onJoin's "first joiner becomes host" rule will pick the next.
+    if (this.state.hostSessionId === client.sessionId) {
+      let nextHost = '';
+      this.state.players.forEach((_p, sid) => {
+        if (!nextHost) nextHost = sid;
+      });
+      this.state.hostSessionId = nextHost;
+      if (nextHost) console.log(`[GameRoom] host reassigned to: ${nextHost}`);
+    }
     console.log(`[GameRoom] Player left: ${client.sessionId} (${this.playerCount} total)`);
   }
 
@@ -421,7 +552,13 @@ export class GameRoom extends Room<GameState> {
     // on isRoundLive) see the current phase. Also note: at the ended →
     // waiting boundary, onReset clears items/scores — better to do that
     // before the item pipeline runs on stale references.
-    updateRound(this.roundState, Date.now(), gameConfig, {
+    // Mode comes from room metadata (set in onCreate). Drives whether
+    // updateRound auto-starts the countdown in `waiting` (solo) or holds
+    // for the host's manual trigger (teams). Recomputed each tick so a
+    // future setMetadata() change is picked up without a restart.
+    const mode: 'solo' | 'teams' =
+      this.metadata?.mode === 'teams' ? 'teams' : 'solo';
+    updateRound(this.roundState, Date.now(), { ...gameConfig, mode }, {
       playerCount: () => this.playerCount,
       onCountdownStart: () => this.startRound(),
       onRoundEnd: () => this.pickWinner(),

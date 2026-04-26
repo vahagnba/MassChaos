@@ -340,6 +340,10 @@ export class Radar {
       // Respawning players are visually absent on the main scene; keep
       // the radar consistent — no dot while they're off the board.
       if ((player.respawnTicks ?? 0) > 0) return;
+      // Spectators are parked at (0,0) until next round-start promotion.
+      // Rendering them as a radar dot at arena center would mislead
+      // active players into thinking someone is sitting on the home zone.
+      if (player.isSpectator) return;
       const x = this.center + player.x * this.pxPerWorld;
       const y = this.center + player.z * this.pxPerWorld;
 

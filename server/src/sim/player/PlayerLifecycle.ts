@@ -42,6 +42,10 @@ export interface LifecyclePlayer {
   x: number;
   z: number;
   respawnTicks: number;
+  /** true while the player is sitting out a round (joined mid-game).
+   *  Treated identically to "respawning" for sim purposes — see
+   *  isActive(). Cleared by GameRoom.startRound's promotion sweep. */
+  isSpectator: boolean;
 }
 
 /** Minimum structural shape of the player container. Colyseus MapSchema
@@ -63,7 +67,7 @@ export function getRespawnPosition(_player: LifecyclePlayer): { x: number; z: nu
  *  reasons a player can be present-but-inactive (spectators, AFK, kicked,
  *  etc.) extend this predicate in ONE place, not everywhere it's used. */
 export function isActive(player: LifecyclePlayer): boolean {
-  return player.respawnTicks === 0;
+  return player.respawnTicks === 0 && !player.isSpectator;
 }
 
 /** Ticks from fall detection to automatic respawn. Takes the two numbers

@@ -242,6 +242,12 @@ export const gameConfig = {
   // `isRoundLive(phase)` (playing only), so countdown already behaves
   // correctly; only the client visual is missing.
   countdownMs: 3000,
+  // Longer countdown when the host manually triggers the round (Teams
+  // mode). Solo continues to auto-start with the short countdownMs as
+  // soon as min players join. Teams waits for host's START click — and
+  // the longer post-click countdown gives any straggler tabs time to
+  // reach the right rendering state before play kicks off.
+  teamsCountdownMs: 10_000,
   // How long the `ended` phase lingers before auto-restart. Gives players
   // a beat to see the winner + final scores before everything resets.
   roundEndDisplayMs: 5000,
