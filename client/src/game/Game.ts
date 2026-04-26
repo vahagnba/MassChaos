@@ -30,6 +30,7 @@ import { createPlayerMesh, type PlayerMeshHandles } from '../render/playerMesh';
 import { Trail } from '../render/trail';
 import { PawnShatterVfx } from '../render/pawnShatterVfx';
 import { ItemRenderer } from '../render/itemRenderer';
+import { RemotePlayerRenderer } from '../render/remotePlayers';
 import { HUD } from '../ui/hud';
 import { Radar } from '../ui/radar';
 import { updateDebugOverlay } from '../debug/debugOverlay';
@@ -54,6 +55,7 @@ export class Game {
   private trail: Trail;
   private pawnVfx!: PawnShatterVfx; // set in constructor (after scene exists)
   private itemRenderer: ItemRenderer;
+  private remotePlayers: RemotePlayerRenderer;
   private hud: HUD;
   private radar: Radar;
   private vectorsDebug: PlayerVectorsDebug;
@@ -144,6 +146,12 @@ export class Game {
     // Meshes parent under arenaGroup so they tilt with the arena.
     this.itemRenderer = new ItemRenderer(this.arenaGroup);
 
+    // Remote-player renderer mirrors state.players (other clients) into the
+    // scene as full pawn meshes + trails. Skips the local sessionId — that
+    // mesh is owned by this class. Parented under arenaGroup so remote
+    // pawns tilt with the arena, same as the local pawn and items.
+    this.remotePlayers = new RemotePlayerRenderer(this.arenaGroup);
+
     // Pawn shatter VFX — parented to the world scene (NOT arenaGroup)
     // so fragments fly in straight world-space lines and don't follow
     // the arena's tilt after the pawn has fallen off.
@@ -185,6 +193,10 @@ export class Game {
     // the onAdd handler fires retroactively for entries present at
     // attach time as well as future additions.
     this.itemRenderer.attachRoom(room);
+    // Remote-player renderer wires its own players onAdd/onRemove. Must
+    // run AFTER room.sessionId is set (it is by the time joinOrCreate
+    // resolves in main.ts) so the local-player skip works.
+    this.remotePlayers.attachRoom(room);
     // HUD wires its onRemove listener for the scoreboard row cleanup.
     this.hud.attachRoom(room);
     // Radar just stores the room ref — it reads the state map each
@@ -455,6 +467,14 @@ export class Game {
     // Meshes themselves are created/destroyed via onAdd/onRemove wired in
     // attachRoom — this call is just per-frame position tracking.
     this.itemRenderer.update();
+
+    // Sync remote-player pawn meshes + trails from state.players. Trail
+    // edge-clamp uses the same per-round arena radius as the local trail —
+    // pulled from arena schema with the N=2 base as fallback for the
+    // pre-first-snapshot window.
+    const arenaRadiusForRemotes =
+      this.room?.state?.arena?.radius || gameConfig.arenaRadiusBase;
+    this.remotePlayers.update(elapsed, dt, arenaRadiusForRemotes);
 
     // Advance the pawn shatter particles. No-op when no particles are
     // active; cheap under all conditions since active count is ≤ 8 for
