@@ -39,7 +39,7 @@ async function init(): Promise<void> {
   // the active Room + chosen mode once the user joins or creates one.
   const menu = new Menu(client);
   let room;
-  let mode: 'solo' | 'teams' = 'solo';
+  let mode: 'solo' | 'ffa' | 'teams' = 'ffa';
   try {
     const choice = await menu.show();
     room = choice.room;

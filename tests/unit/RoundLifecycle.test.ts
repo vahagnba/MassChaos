@@ -27,6 +27,10 @@ const cfg: RoundConfig = {
   roundDurationMs: 120_000,
   roundEndDisplayMs: 5000,
   minPlayersToStart: 1,
+  // FFA preserves the auto-start behavior these tests assert. Solo would
+  // be equivalent here; teams would require swapping to host-triggered
+  // transitions, which isn't what this suite is exercising.
+  mode: 'ffa',
 };
 
 function makeHooks(opts: {

@@ -39,8 +39,9 @@ interface ScoreRow {
 export class HUD {
   private room: Room<NetworkState> | null = null;
   /** Game mode set by main.ts at attach time. Drives the team-parity
-   *  message for the last spectator. Defaults to 'solo' before attach. */
-  private mode: 'solo' | 'teams' = 'solo';
+   *  message for the last spectator and the host-start overlay. Defaults
+   *  to 'ffa' before attach. */
+  private mode: 'solo' | 'ffa' | 'teams' = 'ffa';
 
   private centerEl: HTMLElement;
   private scoresEl: HTMLElement;
@@ -85,7 +86,7 @@ export class HUD {
    *  We could read it from `room.metadata.mode` once it syncs, but the
    *  menu already knows it deterministically — passing it explicitly
    *  avoids the first-frame "metadata not yet replicated" flicker. */
-  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'teams' = 'solo'): void {
+  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'ffa' | 'teams' = 'ffa'): void {
     this.room = room;
     this.mode = mode;
     // When a player leaves, drop their scoreboard row. Join doesn't need

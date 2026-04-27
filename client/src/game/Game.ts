@@ -98,7 +98,7 @@ export class Game {
   // Game mode plumbed in from main.ts → attachRoom. Drives the team-
   // parity message in HUD; stored here so HUD.attachRoom receives it
   // alongside the room.
-  private mode: 'solo' | 'teams' = 'solo';
+  private mode: 'solo' | 'ffa' | 'teams' = 'ffa';
   // Color the local pawn + trail were built with. The constructor uses
   // gameConfig.teamColors[0] as a placeholder because the server-assigned
   // color isn't available until the room state replicates. Each frame
@@ -205,7 +205,7 @@ export class Game {
    *  the loop self-gates on `this.room`. Called from main.ts once the room
    *  handle resolves. `mode` is the menu-selected game mode — passed
    *  through to HUD for the team-parity spectator message. */
-  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'teams' = 'solo'): void {
+  attachRoom(room: Room<NetworkState>, mode: 'solo' | 'ffa' | 'teams' = 'ffa'): void {
     this.room = room;
     this.mode = mode;
     // Hook item add/remove listeners on the room's state.items MapSchema.

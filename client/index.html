@@ -412,22 +412,37 @@
   <div id="hud-host-start" class="hidden"></div>
   <canvas id="radar"></canvas>
 
-  <!-- Home / mode-select / lobby. Hidden once user enters a room.
-       Three .menu-screen children, only one .active at a time. -->
+  <!-- Home / mode-select / lobby. Hidden once user enters a room. Four
+       .menu-screen children, only one .active at a time:
+         home    — pick Solo (direct create) or Multiplayer (submenu)
+         mp-mode — pick Free-for-All or Teams
+         action  — pick Join Existing or Create New
+         lobby   — live list of available rooms in chosen MP mode -->
   <div id="menu-root">
-    <!-- Screen 1: pick game mode -->
-    <div class="menu-screen active" data-screen="mode">
+    <!-- Screen 1: home — top-level Solo vs Multiplayer choice -->
+    <div class="menu-screen active" data-screen="home">
       <div class="menu-title">MASS-CHAOS</div>
       <div class="menu-subtitle">Tilt the arena. Survive the slope.</div>
       <div class="menu-button-row">
-        <button class="menu-button" data-mode="solo">Solo</button>
+        <button class="menu-button" data-action="solo">Solo</button>
+        <button class="menu-button secondary" data-action="multiplayer">Multiplayer</button>
+      </div>
+      <div class="menu-error" data-error></div>
+    </div>
+
+    <!-- Screen 2: multiplayer mode — Free-for-All vs Teams -->
+    <div class="menu-screen" data-screen="mp-mode">
+      <button class="menu-back" data-back="home">&laquo; Back</button>
+      <div class="menu-section-label">Multiplayer</div>
+      <div class="menu-button-row">
+        <button class="menu-button" data-mode="ffa">Free-for-All</button>
         <button class="menu-button secondary" data-mode="teams">Teams</button>
       </div>
     </div>
 
-    <!-- Screen 2: join existing or create new -->
+    <!-- Screen 3: join existing or create new (multiplayer only) -->
     <div class="menu-screen" data-screen="action">
-      <button class="menu-back" data-back="mode">&laquo; Back</button>
+      <button class="menu-back" data-back="mp-mode">&laquo; Back</button>
       <div class="menu-section-label" data-mode-label></div>
       <div class="menu-button-row">
         <button class="menu-button" data-action="join">Join Room</button>
@@ -436,7 +451,7 @@
       <div class="menu-error" data-error></div>
     </div>
 
-    <!-- Screen 3: lobby — list of active rooms for chosen mode -->
+    <!-- Screen 4: lobby — list of active rooms for chosen mode -->
     <div class="menu-screen" data-screen="lobby">
       <button class="menu-back" data-back="action">&laquo; Back</button>
       <div class="menu-section-label" data-lobby-title>Active Rooms</div>

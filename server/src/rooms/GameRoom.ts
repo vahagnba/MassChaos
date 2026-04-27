@@ -232,24 +232,32 @@ export class GameRoom extends Room<GameState> {
   private roundState: RoundStateT = createRoundState();
 
   /** Called once when Colyseus creates this room instance.
-   *  `options` carries `mode` ('solo' | 'teams') and `name` (display
-   *  string) when the client creates a room from the menu. Both are
-   *  stored as room metadata so the lobby list can filter by mode and
-   *  show a human-readable name. They do NOT affect gameplay yet —
-   *  Teams logic is forward-compatible plumbing for a later day. */
-  onCreate(options: { mode?: 'solo' | 'teams'; name?: string } = {}) {
+   *  `options` carries `mode` ('solo' | 'ffa' | 'teams') and `name`
+   *  (display string) when the client creates a room from the menu. Both
+   *  are stored as room metadata so the lobby list can filter by mode and
+   *  show a human-readable name.
+   *
+   *  Solo rooms are 1-player practice instances: maxClients=1 + lock()
+   *  removes them from the matchmaker entirely so no second player can
+   *  ever join. FFA and Teams use the full team-color cap. */
+  onCreate(options: { mode?: 'solo' | 'ffa' | 'teams'; name?: string } = {}) {
     this.setState(new GameState());
 
-    // Cap concurrent clients to the team-color palette. Beyond this the
-    // game has no distinct color to assign, and the menu's lobby UI
-    // shows "X / N" against this same cap. Read straight from gameConfig
-    // so menu and server stay aligned.
-    this.maxClients = gameConfig.teamColors.length;
+    const mode: 'solo' | 'ffa' | 'teams' =
+      options.mode === 'solo' ? 'solo' : options.mode === 'teams' ? 'teams' : 'ffa';
 
-    // Lobby metadata. Defaults are chosen so a room created without the
-    // menu (e.g. legacy joinOrCreate from a tool) still appears in the
-    // solo list with a stable label.
-    const mode = options.mode === 'teams' ? 'teams' : 'solo';
+    // Solo: hard cap to 1 client AND lock the room so it never appears in
+    // getAvailableRooms() and rejects every join attempt past the creator.
+    // FFA/Teams: cap to the team-color palette (no two players share a color).
+    if (mode === 'solo') {
+      this.maxClients = 1;
+      this.lock();
+    } else {
+      this.maxClients = gameConfig.teamColors.length;
+    }
+
+    // Lobby metadata. Defaults to FFA so a room created without the menu
+    // (legacy joinOrCreate from a tool) still appears in the FFA list.
     const name = (typeof options.name === 'string' && options.name.trim()) || `ROOM-${this.roomId.slice(0, 6).toUpperCase()}`;
     this.setMetadata({ mode, name });
 
@@ -312,8 +320,7 @@ export class GameRoom extends Room<GameState> {
     this.onMessage('startRound', (client) => {
       if (this.state.hostSessionId !== client.sessionId) return;
       if (this.roundState.phase !== 'waiting') return;
-      const mode = this.metadata?.mode === 'teams' ? 'teams' : 'solo';
-      if (mode !== 'teams') return;
+      if (this.metadata?.mode !== 'teams') return;
       if (this.playerCount < gameConfig.minPlayersToStart) return;
       this.startRound();
       this.roundState.phase = 'countdown';
@@ -415,12 +422,17 @@ export class GameRoom extends Room<GameState> {
 
     // ── Spectator promotion sweep ──
     // Anyone parked as a spectator (joined while phase === 'playing') gets
-    // a chance to enter this round. Solo: every spectator joins. Teams:
-    // spectators must come in pairs to keep team counts balanced — if
-    // their count is odd, the LAST one (insertion-ordered) stays out and
-    // is notified client-side to recruit one more. Promotion clears
+    // a chance to enter this round. Solo + FFA: every spectator joins.
+    // Teams: spectators must come in pairs to keep team counts balanced —
+    // if their count is odd, the LAST one (insertion-ordered) stays out
+    // and is notified client-side to recruit one more. Promotion clears
     // isSpectator, parks at home spawn, zeroes respawnTicks + score.
-    const mode = this.metadata?.mode === 'teams' ? 'teams' : 'solo';
+    const mode: 'solo' | 'ffa' | 'teams' =
+      this.metadata?.mode === 'solo'
+        ? 'solo'
+        : this.metadata?.mode === 'teams'
+          ? 'teams'
+          : 'ffa';
     const spectators: PlayerSchema[] = [];
     this.state.players.forEach((p) => {
       if (p.isSpectator) spectators.push(p);
@@ -450,7 +462,7 @@ export class GameRoom extends Room<GameState> {
     // this round's dims. Falls back to playerCount when nobody's active
     // yet (first ever round in an empty room is impossible since we need
     // minPlayersToStart, but the floor in itemsPerZone keeps the spawner
-    // safe for solo dev testing).
+    // safe for the 1-player solo / dev cases).
     let activeCount = 0;
     this.state.players.forEach((p) => {
       if (!p.isSpectator) activeCount++;
@@ -553,11 +565,15 @@ export class GameRoom extends Room<GameState> {
     // waiting boundary, onReset clears items/scores — better to do that
     // before the item pipeline runs on stale references.
     // Mode comes from room metadata (set in onCreate). Drives whether
-    // updateRound auto-starts the countdown in `waiting` (solo) or holds
-    // for the host's manual trigger (teams). Recomputed each tick so a
-    // future setMetadata() change is picked up without a restart.
-    const mode: 'solo' | 'teams' =
-      this.metadata?.mode === 'teams' ? 'teams' : 'solo';
+    // updateRound auto-starts the countdown in `waiting` (solo + ffa) or
+    // holds for the host's manual trigger (teams). Recomputed each tick
+    // so a future setMetadata() change is picked up without a restart.
+    const mode: 'solo' | 'ffa' | 'teams' =
+      this.metadata?.mode === 'solo'
+        ? 'solo'
+        : this.metadata?.mode === 'teams'
+          ? 'teams'
+          : 'ffa';
     updateRound(this.roundState, Date.now(), { ...gameConfig, mode }, {
       playerCount: () => this.playerCount,
       onCountdownStart: () => this.startRound(),

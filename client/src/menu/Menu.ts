@@ -2,35 +2,40 @@
  * client/src/menu/Menu.ts — Home / mode-select / lobby controller.
  *
  * Purpose:
- *   Render the pre-game menu, walk the user through Mode → Action → Lobby,
- *   and resolve into a connected Colyseus room. The Game itself is mounted
- *   only AFTER `show()` resolves — meaning Game.ts has zero awareness of
- *   how the room was acquired.
+ *   Render the pre-game menu, walk the user through Home → (Solo direct
+ *   create | Multiplayer → FFA/Teams → Action → Lobby), and resolve into
+ *   a connected Colyseus room. The Game itself is mounted only AFTER
+ *   `show()` resolves — meaning Game.ts has zero awareness of how the
+ *   room was acquired.
  *
  * Screen flow:
- *     mode  → action → lobby  → (joinById)
- *                    ↘ (create)
+ *     home  ─[Solo]──────────────────────────► (create solo, locked)
+ *           └[Multiplayer]→ mp-mode  → action → lobby  → (joinById)
+ *                                            ↘ (create)
  *
- *   Back-stack: 'lobby' goes back to 'action', 'action' to 'mode'. 'mode'
- *   is the root and has no back.
+ *   Back-stack: 'lobby' → 'action' → 'mp-mode' → 'home'. 'home' is the
+ *   root and has no back.
  *
  * Mode semantics:
- *   - Both modes use the same Colyseus room class ('game').
- *   - The selected mode is sent as a join/create option AND stored in the
- *     room's metadata so the lobby list can filter and display it.
- *   - Gameplay treats both as FFA today; Teams becomes meaningful when
- *     team logic lands. Splitting into two room classes would be premature.
+ *   - All three modes use the same Colyseus room class ('game').
+ *   - 'solo'  — single-player practice room. Server caps maxClients=1
+ *     and locks the room so it never appears in lobby lists and rejects
+ *     all joins past the creator. Picking Solo skips the lobby entirely.
+ *   - 'ffa'   — multiplayer free-for-all (current "solo" semantics).
+ *   - 'teams' — multiplayer team mode (host-controlled start).
  *
  * Lobby refresh:
  *   `getAvailableRooms('game')` is polled every 2s while the lobby screen
  *   is visible. Stops on screen leave (back button or join). 2s is a
  *   compromise between feeling live and not hammering the matchmaker.
+ *   Solo rooms are locked → never returned by getAvailableRooms, so they
+ *   stay invisible to FFA/Teams lobby lists naturally.
  */
 import { Client, Room } from 'colyseus.js';
 import type { NetworkState } from 'shared/types';
 import { gameConfig } from '../config/gameConfig';
 
-export type MenuMode = 'solo' | 'teams';
+export type MenuMode = 'solo' | 'ffa' | 'teams';
 
 export interface MenuChoice {
   room: Room<NetworkState>;
@@ -52,7 +57,7 @@ const LOBBY_POLL_INTERVAL_MS = 2000;
 export class Menu {
   private root: HTMLElement;
   private screens: Map<string, HTMLElement> = new Map();
-  private mode: MenuMode = 'solo';
+  private mode: MenuMode = 'ffa';
   /** Resolver fired exactly once when a room is joined or created. */
   private resolve: ((choice: MenuChoice) => void) | null = null;
   private reject: ((err: Error) => void) | null = null;
@@ -79,7 +84,7 @@ export class Menu {
       this.resolve = resolve;
       this.reject = reject;
       this.root.classList.remove('hidden');
-      this.showScreen('mode');
+      this.showScreen('home');
     });
   }
 
@@ -93,7 +98,23 @@ export class Menu {
   // ───── handlers ─────
 
   private wireHandlers(): void {
-    // Mode-screen buttons → set this.mode + advance to action screen.
+    // Home-screen "Solo" → create a private solo room immediately, no
+    // lobby/action detour. Server-side onCreate locks the room and caps
+    // maxClients=1 so nobody else can join.
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="solo"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.mode = 'solo';
+        void this.handleCreate();
+      });
+    });
+
+    // Home-screen "Multiplayer" → submenu where the user picks FFA / Teams.
+    this.root.querySelectorAll<HTMLButtonElement>('[data-action="multiplayer"]').forEach((btn) => {
+      btn.addEventListener('click', () => this.showScreen('mp-mode'));
+    });
+
+    // Multiplayer-mode buttons (FFA / Teams) → set this.mode + advance to
+    // the action screen (Join existing or Create new).
     this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.mode = btn.dataset.mode as MenuMode;
@@ -136,7 +157,12 @@ export class Menu {
   }
 
   private updateModeLabel(): void {
-    const label = this.mode === 'solo' ? 'Solo — Free for All' : 'Teams';
+    const label =
+      this.mode === 'solo'
+        ? 'Solo Practice'
+        : this.mode === 'teams'
+          ? 'Teams'
+          : 'Free-for-All';
     this.root.querySelectorAll<HTMLElement>('[data-mode-label]').forEach((el) => {
       el.textContent = label;
     });
@@ -182,7 +208,8 @@ export class Menu {
     if (filtered.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'lobby-empty';
-      empty.textContent = `No active ${this.mode} rooms. Create one!`;
+      const modeLabel = this.mode === 'teams' ? 'Teams' : 'Free-for-All';
+      empty.textContent = `No active ${modeLabel} rooms. Create one!`;
       listEl.appendChild(empty);
       return;
     }
@@ -263,7 +290,8 @@ function generateRoomName(mode: MenuMode): string {
     .toString(36)
     .toUpperCase()
     .padStart(4, '0');
-  return `${mode === 'solo' ? 'SOLO' : 'TEAM'}-${suffix}`;
+  const prefix = mode === 'solo' ? 'SOLO' : mode === 'teams' ? 'TEAM' : 'FFA';
+  return `${prefix}-${suffix}`;
 }
 
 /** Bare minimum HTML escaping for room names that flow through innerHTML.
