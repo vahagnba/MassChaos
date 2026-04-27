@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tron Monowheel Player - Three.js</title>
+  <style>
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at center, #10151b 0%, #050607 70%, #000 100%);
+      font-family: Arial, sans-serif;
+    }
+    #info {
+      position: fixed;
+      left: 16px;
+      top: 14px;
+      color: #9fefff;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      opacity: 0.85;
+      user-select: none;
+      text-shadow: 0 0 10px #00c8ff;
+    }
+  </style>
+</head>
+<body>
+<div id="info">TRON-STYLE MONOWHEEL PLAYER · drag to rotate · wheel animates</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+  import * as THREE from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+  import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+  import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+  import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x05070a, 0.035);
+
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(4.7, 2.3, 5.4);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  document.body.appendChild(renderer.domElement);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.target.set(0, 0, 0);
+
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.1, 0.38, 0.12);
+  composer.addPass(bloom);
+
+  // === PLAYER ACCENT COLOR ===
+  // Single source of truth for everything that's "the player's color":
+  // rim light, point light, glow rings, dashboard glow, floor glow, tread
+  // groove glow, etc. Change this one value to recolor a player.
+  const playerColor = new THREE.Color(0x33ff66);
+  // Derived shades, all on the same hue so the player reads as one palette.
+  const _phsl = { h: 0, s: 0, l: 0 };
+  playerColor.getHSL(_phsl);
+  const pcShade = (l, s = _phsl.s) => new THREE.Color().setHSL(_phsl.h, s, l);
+  const playerColorLight     = pcShade(0.70);          // matGlowWhite emissive
+  const playerColorVeryLight = pcShade(0.92);          // matGlowWhite base color
+  const playerColorEmissive  = pcShade(0.55);          // matGlow emissive
+  const playerColorDimEmis   = pcShade(0.22, _phsl.s * 0.85); // matGlowDim emissive
+  const playerColorDimBase   = pcShade(0.07, _phsl.s * 0.40); // matGlowDim base color
+  const playerColorGroove    = pcShade(0.35);          // groove emissive
+
+  // scene.add(new THREE.HemisphereLight(0x8aa9ff, 0x020304, 1.4));
+
+  const key = new THREE.DirectionalLight(0xffffff, 3.0);
+  key.position.set(4, 5, 4);
+  scene.add(key);
+
+  const rimLight = new THREE.DirectionalLight(playerColor, 2.0);
+  rimLight.position.set(-4, 2, -5);
+  scene.add(rimLight);
+
+  const cyanPoint = new THREE.PointLight(playerColor, 35, 9);
+  cyanPoint.position.set(0, 0, 0.2);
+  scene.add(cyanPoint);
+
+  const root = new THREE.Group();
+  scene.add(root);
+
+  const wheelSpin = new THREE.Group();
+  // 10% wider along the spin axis, slightly flatter outer profile
+  // (radial bulge stays the same while axial width grows, so the cross-section
+  // becomes more elongated and the tread surface reads as flatter).
+  wheelSpin.scale.z = 1.10;
+  root.add(wheelSpin);
+
+  const body = new THREE.Group();
+  root.add(body);
+
+  const matTire = new THREE.MeshStandardMaterial({
+    color: 0x11161a,
+    metalness: 0.88,
+    roughness: 0.22,
+    envMapIntensity: 1.2
+  });
+
+  const matDark = new THREE.MeshStandardMaterial({
+    color: 0x05070a,
+    metalness: 0.95,
+    roughness: 0.18
+  });
+
+  const matPanel = new THREE.MeshStandardMaterial({
+    color: 0x1d2328,
+    metalness: 0.85,
+    roughness: 0.2
+  });
+
+  const matPilot = new THREE.MeshStandardMaterial({
+    color: 0x2b3137,
+    metalness: 0.65,
+    roughness: 0.35
+  });
+
+  const matPilotDark = new THREE.MeshStandardMaterial({
+    color: 0x12161b,
+    metalness: 0.75,
+    roughness: 0.3
+  });
+
+  // MeshStandardMaterial instead of MeshPhysicalMaterial: drops the
+  // transmission + clearcoat shader paths (≈40-60% cheaper per pixel) while
+  // the alpha + low roughness still reads as a tinted glass dome.
+  const matGlass = new THREE.MeshStandardMaterial({
+    color: 0x0a1822,
+    transparent: true,
+    opacity: 0.32,
+    metalness: 0.35,
+    roughness: 0.08
+  });
+
+  const matGlow = new THREE.MeshStandardMaterial({
+    color: playerColor,
+    emissive: playerColorEmissive,
+    emissiveIntensity: 5.0,
+    roughness: 0.18,
+    metalness: 0.1
+  });
+
+  const matGlowDim = new THREE.MeshStandardMaterial({
+    color: playerColorDimBase,
+    emissive: playerColorDimEmis,
+    emissiveIntensity: 0.18,
+    roughness: 0.45,
+    metalness: 0.4
+  });
+
+  const matGlowWhite = new THREE.MeshStandardMaterial({
+    color: playerColorVeryLight,
+    emissive: playerColorLight,
+    emissiveIntensity: 2.5,
+    roughness: 0.2
+  });
+
+  function roundedBox(w, h, d, radius, segments = 2) {
+    const shape = new THREE.Shape();
+    const x = -w / 2, y = -h / 2;
+    shape.moveTo(x + radius, y);
+    shape.lineTo(x + w - radius, y);
+    shape.quadraticCurveTo(x + w, y, x + w, y + radius);
+    shape.lineTo(x + w, y + h - radius);
+    shape.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    shape.lineTo(x + radius, y + h);
+    shape.quadraticCurveTo(x, y + h, x, y + h - radius);
+    shape.lineTo(x, y + radius);
+    shape.quadraticCurveTo(x, y, x + radius, y);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: d, bevelEnabled: true, bevelSize: radius * 0.35, bevelThickness: radius * 0.35, bevelSegments: segments });
+    geo.center();
+    return geo;
+  }
+
+  function addRing(radius, tube, z, material, name) {
+    // Halved tubular and radial segment counts. The main tire torus and side
+    // lips read identically at typical viewing distance; the very thin glow
+    // and rib rings benefit even more from the smaller cross-section.
+    const geo = new THREE.TorusGeometry(radius, tube, 12, 96);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.z = z;
+    mesh.name = name;
+    wheelSpin.add(mesh);
+    return mesh;
+  }
+
+  // Main thick tire: several concentric torus shells to make a wide, armored monowheel.
+  addRing(2.0, 0.48, 0, matTire, 'main wide torus tire');
+  addRing(2.0, 0.18, 0.54, matPanel, 'front raised side lip');
+  addRing(2.0, 0.18, -0.54, matPanel, 'rear raised side lip');
+  addRing(1.62, 0.055, 0.60, matDark, 'front inner black rim');
+  addRing(1.62, 0.055, -0.60, matDark, 'rear inner black rim');
+  // Inner cyan rims are part of the side shields (cabin side), not the spinning
+  // wheel — they stay still while the wheel turns. Pushed out along the spin
+  // axis to sit flush with the outermost (innermost-radius) shield layer at
+  // |z| = 1.08, instead of hugging the tire side at |z| = 0.62.
+  for (const z of [1.08, -1.08]) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.52, 0.055, 8, 64),
+      matGlow
+    );
+    ring.position.z = z;
+    ring.name = (z > 0 ? 'front' : 'rear') + ' inner cyan rim (shield-mounted)';
+    body.add(ring);
+  }
+
+  // Barrel center ribs visible when viewed from the back/side.
+  for (let z of [-0.32, -0.16, 0, 0.16, 0.32]) {
+    const rib = addRing(2.28, 0.018, z, z === 0 ? matGlow : matDark, 'thin center tire rib');
+    rib.scale.set(1, 1, 1);
+  }
+
+  // Tire tread grid: thin grooves wrapped onto the curved tire surface (torus R=2.0, r=0.48).
+  // Both horizontal and vertical grooves follow the actual tube curvature so they
+  // hug the surface rather than floating off it.
+  const grooveMat = new THREE.MeshStandardMaterial({
+    color: 0x02060a,
+    metalness: 0.6,
+    roughness: 0.9,
+    emissive: playerColorGroove,
+    emissiveIntensity: 0.8
+  });
+  const tireR = 2.0;     // major radius
+  const tireTube = 0.485; // sit just on top of the tire surface (tube radius 0.48)
+
+  // Horizontal grooves: full circles at constant latitude phi on the tube.
+  // All 13 grooves are merged into a single BufferGeometry so the entire set
+  // becomes ONE draw call instead of 13. Tubular segments dropped 8 → 4 and
+  // radial 200 → 64 (still smooth at thickness 0.006).
+  const hGrooveCount = 13;
+  {
+    const parts = [];
+    for (let i = 0; i < hGrooveCount; i++) {
+      const phi = -Math.PI / 2 + (i / (hGrooveCount - 1)) * Math.PI;
+      const ringR = tireR + tireTube * Math.cos(phi);
+      const z = tireTube * Math.sin(phi);
+      const g = new THREE.TorusGeometry(ringR, 0.006, 4, 64);
+      g.translate(0, 0, z);
+      parts.push(g);
+    }
+    const merged = mergeGeometries(parts);
+    parts.forEach(g => g.dispose());
+    const mesh = new THREE.Mesh(merged, grooveMat);
+    mesh.name = 'horizontal tread grooves (merged)';
+    wheelSpin.add(mesh);
+  }
+
+  // Vertical grooves: half-rings tracing only the OUTER half of the tube
+  // cross-section. All 72 share an identical curve at theta=0; we use one
+  // InstancedMesh and rotate each instance around the spin axis. That's a
+  // single draw call and one shared geometry buffer for all 72 grooves.
+  class OuterHalfRingCurve extends THREE.Curve {
+    constructor(theta, R, r) {
+      super();
+      this.theta = theta;
+      this.R = R;
+      this.r = r;
+    }
+    getPoint(t, target = new THREE.Vector3()) {
+      const v = -Math.PI / 2 + t * Math.PI;
+      const ct = Math.cos(this.theta), st = Math.sin(this.theta);
+      const ringR = this.R + this.r * Math.cos(v);
+      target.set(ringR * ct, ringR * st, this.r * Math.sin(v));
+      return target;
+    }
+  }
+  const vCount = 72;
+  {
+    const baseCurve = new OuterHalfRingCurve(0, tireR, tireTube);
+    // path 24→12, radial 6→4: groove is 0.006 thick, no visible faceting.
+    const baseGeo = new THREE.TubeGeometry(baseCurve, 12, 0.006, 4, false);
+    const inst = new THREE.InstancedMesh(baseGeo, grooveMat, vCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < vCount; i++) {
+      dummy.rotation.set(0, 0, (i / vCount) * Math.PI * 2);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    }
+    inst.name = 'vertical tread grooves (instanced)';
+    wheelSpin.add(inst);
+  }
+
+  // Long Tron-like glowing channels running around the wheel sides.
+  for (let side of [-1, 1]) {
+    const neon = addRing(2.18 - 0.19, 0.018, side * 0.66, matGlow, 'continuous cyan shield channel');
+    neon.scale.z = 0.9;
+  }
+
+  // Dark transparent side shields: two annular disks, open in the center.
+  function makeAnnulus(inner, outer, material, z) {
+    const shape = new THREE.Shape();
+    shape.absarc(0, 0, outer, 0, Math.PI * 2, false);
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, inner, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+    const geo = new THREE.ShapeGeometry(shape, 160);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.z = z;
+    body.add(mesh);
+    return mesh;
+  }
+
+  // Inner annulus shields: cheap standard material, no transmission/clearcoat.
+  const shieldMat = new THREE.MeshStandardMaterial({
+    color: 0x040810,
+    transparent: true,
+    opacity: 0.4,
+    metalness: 0.4,
+    roughness: 0.1
+  });
+  makeAnnulus(1.18, 1.55, shieldMat, 0.48);
+  makeAnnulus(1.18, 1.55, shieldMat, -0.48);
+
+  // Composite layered side shields: helmet-like fenders covering each side of the wheel.
+  // Black, metallic, slightly mirrored. Wider than the wheel at the inner glow circle,
+  // angling toward the wheel as it goes outward to the top. Top arc covers more of the
+  // wheel than the bottom (asymmetric arc, like a partial helmet).
+  // The shields are dark metal — high metalness alone gives the mirrored sheen
+  // we want, so dropping clearcoat costs almost nothing visually but removes
+  // the second BRDF lobe and its extra IBL/specular calculations.
+  const shieldOuterMat = new THREE.MeshStandardMaterial({
+    color: 0x080a0d,
+    metalness: 0.95,
+    roughness: 0.16,
+    envMapIntensity: 1.6
+  });
+  const shieldInnerMat = new THREE.MeshStandardMaterial({
+    color: 0x0d1116,
+    metalness: 0.85,
+    roughness: 0.24,
+    envMapIntensity: 1.2
+  });
+  const shieldEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0x14181d,
+    metalness: 0.7,
+    roughness: 0.4
+  });
+
+  // Asymmetric arc: more on top, less on bottom. Arc center tilted upward.
+  // Center the arc at +Y (top) with a wider arc (≈250°) so the gap sits at the bottom.
+  function makeShieldRing(rInner, rOuter, z, arcLen, mat) {
+    const startAngle = Math.PI / 2 - arcLen / 2;
+    const geo = new THREE.RingGeometry(rInner, rOuter, 96, 1, startAngle, arcLen);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.z = z;
+    // Render both sides so the shield is visible from inside and outside.
+    mat.side = THREE.DoubleSide;
+    return mesh;
+  }
+
+  // Each layer is a partial surface of revolution (LatheGeometry) whose 2D
+  // profile includes 45° chamfers in place of the original 90° corners between
+  // adjacent layers. Each 90° step is now broken into two 45° turns separated
+  // by a short vertical segment, producing a beveled, "stepped chamfer" look.
+  const sideLayers = [
+    { z: 1.08, rIn: 1.55, rOut: 1.82, mat: shieldInnerMat },
+    { z: 0.98, rIn: 1.82, rOut: 2.05, mat: shieldOuterMat },
+    { z: 0.88, rIn: 2.05, rOut: 2.25, mat: shieldInnerMat },
+    { z: 0.80, rIn: 2.25, rOut: 2.42, mat: shieldOuterMat },
+    { z: 0.74, rIn: 2.42, rOut: 2.48, mat: shieldEdgeMat }
+  ];
+  const chamfer = 0.03;
+  const eps = 1e-5;
+
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < sideLayers.length; i++) {
+      const layer = sideLayers[i];
+      const prev = i > 0 ? sideLayers[i - 1] : null;
+      const next = i < sideLayers.length - 1 ? sideLayers[i + 1] : null;
+      const points = [];
+
+      // Inner side of this layer (transition from previous layer, or inner edge).
+      if (prev) {
+        const h = prev.z - layer.z;
+        const c = Math.min(chamfer, h / 2);
+        const midZ = (prev.z + layer.z) / 2;
+        const rStep = layer.rIn;
+        // Profile starts at the mid-z of the step (shared boundary with prev layer).
+        points.push(new THREE.Vector2(rStep, midZ));
+        // Drop down to the start of the bottom 45° chamfer if a vertical segment fits.
+        if (h > 2 * c + eps) {
+          points.push(new THREE.Vector2(rStep, layer.z + c));
+        }
+        // 45° chamfer to the start of this layer's flat top.
+        points.push(new THREE.Vector2(rStep + c, layer.z));
+      } else {
+        points.push(new THREE.Vector2(layer.rIn, layer.z));
+      }
+
+      // Outer side of this layer (transition to next layer, or outer edge).
+      if (next) {
+        const h = layer.z - next.z;
+        const c = Math.min(chamfer, h / 2);
+        const midZ = (layer.z + next.z) / 2;
+        const rStep = layer.rOut;
+        // End of the flat top, start of the top 45° chamfer.
+        points.push(new THREE.Vector2(rStep - c, layer.z));
+        // 45° chamfer down to the vertical riser.
+        points.push(new THREE.Vector2(rStep, layer.z - c));
+        // Vertical riser down to the mid-z (shared with next layer).
+        if (h > 2 * c + eps) {
+          points.push(new THREE.Vector2(rStep, midZ));
+        }
+      } else {
+        points.push(new THREE.Vector2(layer.rOut, layer.z));
+      }
+
+      const sided = points.map(p => new THREE.Vector2(p.x, p.y * side));
+      const geo = new THREE.LatheGeometry(sided, 48, Math.PI / 2, Math.PI);
+      geo.rotateX(Math.PI / 2);
+      geo.computeVertexNormals();
+      layer.mat.side = THREE.DoubleSide;
+      const mesh = new THREE.Mesh(geo, layer.mat);
+      mesh.name = 'side shield layer ' + i + ' (chamfered)';
+      body.add(mesh);
+    }
+  }
+
+  // Top bridge: cylindrical shell that connects the two side shields over the
+  // top of the wheel. The cut runs ALONG the wheel (along the arc going over
+  // the top), splitting the cover into a top strip and a bottom strip in z.
+  // The gap between strips (cut "width" in z) varies along the arc:
+  //   - Middle 50% of arc length (the very top): gap = 3% of z-width.
+  //   - Front 25% and back 25% of arc length: gap = 50% of z-width.
+  // Total arc length = π (top half), z-width = layer.zLen.
+  const bridgeLayers = [
+    { r: 2.48, zLen: 1.62, mat: shieldOuterMat },
+    { r: 2.46, zLen: 1.50, mat: shieldEdgeMat },
+    { r: 2.51, zLen: 1.75, mat: shieldInnerMat }
+  ];
+  for (const B of bridgeLayers) {
+    B.mat.side = THREE.DoubleSide;
+    const L = B.zLen;
+    const r = B.r;
+    // Arc segments along the rolling direction: front 25%, middle 50%, back 25%.
+    const arcSegments = [
+      { thetaStart: Math.PI / 2,                   arcLen: Math.PI / 4, cutFrac: 0.50 }, // front 25%
+      { thetaStart: Math.PI / 2 + Math.PI / 4,     arcLen: Math.PI / 2, cutFrac: 0.10 }, // middle 50%
+      { thetaStart: Math.PI / 2 + 3 * Math.PI / 4, arcLen: Math.PI / 4, cutFrac: 0.50 }  // back 25%
+    ];
+    for (const A of arcSegments) {
+      const innerZ = (A.cutFrac / 2) * L;
+      const stripSpan = L / 2 - innerZ;
+      const stripCenter = (innerZ + L / 2) / 2;
+      const topGeo = new THREE.CylinderGeometry(
+        r, r, stripSpan, 24, 1, true,
+        A.thetaStart, A.arcLen
+      );
+      const topMesh = new THREE.Mesh(topGeo, B.mat);
+      topMesh.rotation.x = Math.PI / 2;
+      topMesh.position.z = stripCenter;
+      topMesh.name = 'top shield bridge strip';
+      body.add(topMesh);
+      const botGeo = new THREE.CylinderGeometry(
+        r, r, stripSpan, 24, 1, true,
+        A.thetaStart, A.arcLen
+      );
+      const botMesh = new THREE.Mesh(botGeo, B.mat);
+      botMesh.rotation.x = Math.PI / 2;
+      botMesh.position.z = -stripCenter;
+      botMesh.name = 'top shield bridge strip';
+      body.add(botMesh);
+    }
+  }
+
+  // Edge cap rings at the front and back openings of the bridge, hiding the seam
+  // where the cylindrical bridge meets the flat side-shield rings. RingGeometry's
+  // theta=0 starts at +X going CCW, so use thetaStart=0, thetaLength=π to match
+  // the side shields' top-half coverage.
+  for (const side of [-1, 1]) {
+    const cap = new THREE.Mesh(
+      new THREE.TorusGeometry(2.49, 0.025, 6, 48, Math.PI),
+      shieldEdgeMat
+    );
+    cap.position.z = side * 0.875;
+    body.add(cap);
+  }
+
+  // Chamfer corners C, F, c, f from 90° → 135° by adding a small 45°-bevel
+  // triangle of cover material at each of those four corners on every bridge
+  // layer. Each triangle's three vertices are placed on the cylinder via
+  // (theta, z) → (r·sin θ, −r·cos θ, z), matching the rest of the bridge.
+  function makeCornerChamfer(r, t1, z1, t2c, z2, t3c, z3, mat) {
+    const geo = new THREE.BufferGeometry();
+    const verts = new Float32Array([
+      r * Math.sin(t1),  -r * Math.cos(t1),  z1,
+      r * Math.sin(t2c), -r * Math.cos(t2c), z2,
+      r * Math.sin(t3c), -r * Math.cos(t3c), z3
+    ]);
+    geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    geo.setIndex([0, 1, 2]);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'corner chamfer';
+    return mesh;
+  }
+
+  {
+    const cChamfer = 0.20;             // chamfer size (length units) — large
+                                       // enough to be obvious at the rendered scale.
+    const tC = 3 * Math.PI / 4;        // theta of C / D / c / d
+    const tF = 5 * Math.PI / 4;        // theta of E / F / e / f
+    for (const B of bridgeLayers) {
+      const r = B.r;
+      const cArc = cChamfer / r;
+      const cZ = cChamfer;
+      const zW = 0.25 * B.zLen;        // wide-cut inner z edge
+      // C: top side, front wide-cut corner. Chamfer extends LEFT (smaller theta)
+      //    and DOWN (smaller z) into the wide-cut opening.
+      body.add(makeCornerChamfer(r, tC - cArc,  zW,  tC,  zW,  tC,  zW - cZ, B.mat));
+      // F: top side, back wide-cut corner. Chamfer extends RIGHT and DOWN.
+      body.add(makeCornerChamfer(r, tF + cArc,  zW,  tF,  zW,  tF,  zW - cZ, B.mat));
+      // c: bottom side mirror of C. Chamfer extends LEFT and UP (toward 0).
+      body.add(makeCornerChamfer(r, tC - cArc, -zW,  tC, -zW,  tC, -zW + cZ, B.mat));
+      // f: bottom side mirror of F. Chamfer extends RIGHT and UP.
+      body.add(makeCornerChamfer(r, tF + cArc, -zW,  tF, -zW,  tF, -zW + cZ, B.mat));
+    }
+  }
+
+
+  // Inner cockpit shell / gyroscopic pod.
+  const cockpitOuter = new THREE.Mesh(new THREE.SphereGeometry(0.92, 24, 14, 0, Math.PI * 2, 0.15, Math.PI * 0.72), matGlass);
+  cockpitOuter.scale.set(1.06, 0.88, 0.75);
+  cockpitOuter.rotation.x = Math.PI / 2;
+  cockpitOuter.position.set(-0.05, -0.05, 0);
+  body.add(cockpitOuter);
+
+  // Seat and back support.
+  const seat = new THREE.Group();
+  body.add(seat);
+  const seatBase = new THREE.Mesh(roundedBox(0.95, 0.18, 0.5, 0.06, 3), matPilotDark);
+  seatBase.position.set(-0.35, -0.62, 0);
+  seatBase.rotation.z = -0.08;
+  seat.add(seatBase);
+
+  const seatBack = new THREE.Mesh(roundedBox(0.18, 0.9, 0.52, 0.08, 3), matPilotDark);
+  seatBack.position.set(-0.78, -0.25, 0);
+  seatBack.rotation.z = -0.38;
+  seat.add(seatBack);
+
+  const headRest = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), matPilotDark);
+  headRest.scale.set(1, 1.15, 0.55);
+  headRest.position.set(-0.87, 0.36, 0);
+  seat.add(headRest);
+
+  // Steering pad and yoke.
+  const dash = new THREE.Mesh(roundedBox(0.72, 0.12, 0.44, 0.05, 3), matDark);
+  dash.position.set(0.72, -0.02, 0);
+  dash.rotation.z = 0.18;
+  body.add(dash);
+
+  const dashGlow = new THREE.Mesh(roundedBox(0.6, 0.025, 0.32, 0.02, 2), matGlowDim);
+  dashGlow.position.set(0.73, 0.055, 0);
+  dashGlow.rotation.z = 0.18;
+  body.add(dashGlow);
+
+  function cylBetween(a, b, radius, material, parent = body) {
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const geo = new THREE.CylinderGeometry(radius, radius, len, 10);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+    parent.add(mesh);
+    return mesh;
+  }
+
+  // Cockpit support struts.
+  cylBetween(new THREE.Vector3(-1.05, -0.24, 0.38), new THREE.Vector3(-1.44, -0.36, 0.52), 0.055, matPanel);
+  cylBetween(new THREE.Vector3(-1.05, -0.24, -0.38), new THREE.Vector3(-1.44, -0.36, -0.52), 0.055, matPanel);
+  cylBetween(new THREE.Vector3(0.86, -0.04, 0.34), new THREE.Vector3(1.32, -0.10, 0.53), 0.045, matGlowDim);
+  cylBetween(new THREE.Vector3(0.86, -0.04, -0.34), new THREE.Vector3(1.32, -0.10, -0.53), 0.045, matGlowDim);
+
+  // Pilot: simplified armored driver, seated, leaning forward with hands on controls.
+  const pilot = new THREE.Group();
+  body.add(pilot);
+
+  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), matPilot);
+  pelvis.scale.set(1.25, 0.65, 0.85);
+  pelvis.position.set(-0.35, -0.42, 0);
+  pilot.add(pelvis);
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.58, 4, 12), matPilot);
+  torso.position.set(-0.34, 0.02, 0);
+  torso.rotation.z = -0.35;
+  torso.scale.set(1.0, 1.0, 0.75);
+  pilot.add(torso);
+
+  const chestPlate = new THREE.Mesh(roundedBox(0.34, 0.42, 0.08, 0.025, 2), matPanel);
+  chestPlate.position.set(-0.23, 0.05, 0.19);
+  chestPlate.rotation.z = -0.35;
+  pilot.add(chestPlate);
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.16, 10), matPilotDark);
+  neck.position.set(-0.16, 0.38, 0);
+  neck.rotation.z = -0.25;
+  pilot.add(neck);
+
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 18, 14), matPilot);
+  helmet.scale.set(0.92, 1.05, 0.86);
+  helmet.position.set(-0.06, 0.61, 0);
+  helmet.rotation.z = -0.28;
+  pilot.add(helmet);
+
+  const visor = new THREE.Mesh(roundedBox(0.31, 0.09, 0.035, 0.015, 2), matPilotDark);
+  visor.position.set(0.03, 0.64, 0.19);
+  visor.rotation.z = -0.25;
+  visor.rotation.y = -0.2;
+  pilot.add(visor);
+
+  // Arms forward on pad.
+  for (let side of [-1, 1]) {
+    const z = side * 0.18;
+    cylBetween(new THREE.Vector3(-0.16, 0.20, z), new THREE.Vector3(0.23, 0.12, z), 0.07, matPilot, pilot);
+    cylBetween(new THREE.Vector3(0.22, 0.12, z), new THREE.Vector3(0.58, 0.07, z), 0.055, matPilot, pilot);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), matPilotDark);
+    hand.position.set(0.61, 0.065, z);
+    pilot.add(hand);
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), matPanel);
+    shoulder.scale.set(1, 0.85, 0.85);
+    shoulder.position.set(-0.19, 0.20, z);
+    pilot.add(shoulder);
+  }
+
+  // Legs bent inside lower cockpit.
+  for (let side of [-1, 1]) {
+    const z = side * 0.17;
+    cylBetween(new THREE.Vector3(-0.28, -0.44, z), new THREE.Vector3(0.18, -0.72, z), 0.085, matPilot, pilot);
+    cylBetween(new THREE.Vector3(0.18, -0.72, z), new THREE.Vector3(0.56, -0.48, z), 0.075, matPilot, pilot);
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), matPanel);
+    knee.position.set(0.18, -0.72, z);
+    pilot.add(knee);
+    const boot = new THREE.Mesh(roundedBox(0.25, 0.10, 0.14, 0.025, 2), matPilotDark);
+    boot.position.set(0.65, -0.43, z);
+    boot.rotation.z = 0.15;
+    pilot.add(boot);
+  }
+
+  // Small armor lines on pilot suit.
+  for (let y of [-0.05, 0.08, 0.22]) {
+    const line = new THREE.Mesh(roundedBox(0.28, 0.018, 0.05, 0.007, 1), matPilotDark);
+    line.position.set(-0.17, y, 0.235);
+    line.rotation.z = -0.35;
+    pilot.add(line);
+  }
+
+  // Ground reference glow.
+  const floorGlow = new THREE.Mesh(
+    new THREE.RingGeometry(1.7, 2.9, 48),
+    new THREE.MeshBasicMaterial({ color: playerColor, transparent: true, opacity: 0.06, side: THREE.DoubleSide })
+  );
+  floorGlow.rotation.x = Math.PI / 2;
+  floorGlow.position.y = -2.55;
+  scene.add(floorGlow);
+
+  const clock = new THREE.Clock();
+  function animate() {
+    const t = clock.getElapsedTime();
+    wheelSpin.rotation.z = -t * 0.45;
+    root.rotation.y = Math.sin(t * 0.35) * 0.18;
+    root.rotation.x = Math.sin(t * 0.22) * 0.04;
+    matGlow.emissiveIntensity = 4.2 + Math.sin(t * 5.0) * 0.8;
+    controls.update();
+    composer.render();
+    requestAnimationFrame(animate);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  animate();
+</script>
+</body>
+</html>

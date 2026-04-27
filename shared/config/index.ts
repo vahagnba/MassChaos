@@ -157,11 +157,12 @@ export const gameConfig = {
   // Empty-handed mass. Gets summed with carried item masses outside home zone.
   playerBaseMass: 1.5,
   playerRadius: 0.35,
-  // Pawn visual style. 'classic' = Day 2 single-tire Tron wheel, kept as
-  // the comparison baseline during Day 8.5 optimization work.
-  // 'dual' = dual-tire cyber-wheel ported from prototypes/pawn.html.
+  // Pawn visual style. Three impls coexist for side-by-side comparison:
+  //   'classic' = Day 2 single-tire Tron wheel — comparison baseline.
+  //   'dual'    = dual-tire cyber-wheel from prototypes/pawn.html.
+  //   'v2'      = Tron monowheel + cockpit + pilot from prototypes/pawn_V2.html.
   // Switch requires reload (chosen at mesh construction time).
-  pawnStyle: 'dual' as 'classic' | 'dual',
+  pawnStyle: 'v2' as 'classic' | 'dual' | 'v2',
   // WASD push magnitude (force, not target speed). Terminal speed on flat
   // ground with no slope = playerInputForce / (baseDrag × mass) ≈ 6.67 m/s
   // at mass=1.5, which matches the old baseMoveSpeed of 6. When items add
